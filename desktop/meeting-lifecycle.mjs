@@ -162,12 +162,24 @@ function cloneEntry(entry) {
   };
 }
 
+function sessionIdentityForLifecycle(entry) {
+  const match = String(entry?.identityKey || '').match(/^webex:browser-window:(\d+):([A-Za-z0-9_-]{1,80})$/i);
+  if (String(entry?.provider || '').toLowerCase() === 'webex'
+    && String(entry?.source || '').toLowerCase() === 'browser_window'
+    && match) {
+    const epoch = Math.max(1, Math.floor(Number(entry.epoch) || 1));
+    return `webex:window:${match[1]}:${match[2]}${epoch > 1 ? `-call${epoch}` : ''}`;
+  }
+  return String(entry?.identityKey || '');
+}
+
 function makeEvent(type, entry, fromState = null) {
   return {
     type,
     lifecycleKey: entry.lifecycleKey,
     provider: entry.provider,
-    identityKey: entry.identityKey,
+    identityKey: entry.sessionIdentityKey || sessionIdentityForLifecycle(entry),
+    lifecycleIdentityKey: entry.identityKey,
     pid: entry.pid,
     fromState,
     state: entry.state,
@@ -239,14 +251,31 @@ export class MeetingLifecycleRegistry {
         let retainTerminal = false;
 
         if (wasTerminal && REJOIN_STATES.has(incomingState)) {
-          // A provider has shown a leave/end surface and has now returned to a
-          // foreground/call-specific meeting surface with the same identity.
-          // This is a new lifecycle epoch, not a temporary window return.
-          entry.epoch += 1;
-          entry.firstSeenAt = now;
-          entry.terminalAt = null;
-          eventType = 'rejoined';
-          eventFromState = previousState;
+          // A manual Contexa stop is not proof that the provider call ended. Keep the
+          // old identity suppressed while the same in-meeting surface remains visible.
+          // For browser Webex, a fresh pre-join (`joining`) surface after that stop is
+          // the positive transition that permits the next call epoch.
+          const manualWebexRejoin = entry.manualEndPending === true
+            && provider === 'webex'
+            && entry.source === 'browser_window'
+            && incomingState === 'joining';
+          const canRejoin = entry.manualEndPending !== true || manualWebexRejoin;
+          if (canRejoin) {
+            // A provider has shown a leave/end surface (or Contexa has explicitly
+            // stopped the Webex session and Webex has returned to pre-join) and has
+            // now returned to a meeting surface. This is a new lifecycle epoch.
+            entry.epoch += 1;
+            entry.firstSeenAt = now;
+            entry.terminalAt = null;
+            entry.manualEndPending = false;
+            eventType = 'rejoined';
+            eventFromState = previousState;
+          } else {
+            retainTerminal = true;
+            entry.lastSeenAt = now;
+            entry.missingSince = null;
+            entry.windowCount = group.length;
+          }
         } else if (wasTerminal && !TERMINAL_STATES.has(incomingState)) {
           // A generic background/unknown observation is not enough to undo a confirmed
           // leave/end. Keep the terminal state until provider evidence confirms a join.
@@ -279,6 +308,12 @@ export class MeetingLifecycleRegistry {
         }
       }
 
+      // Keep the lifecycle registry keyed by the stable browser-window identity, but
+      // expose a call-epoch identity to session persistence. This lets a Webex pre-join
+      // -> active title transition reuse one session while a later call after an explicit
+      // leave/end receives a distinct session key.
+      entry.source = cleanText(representative.source).toLowerCase() || 'unknown';
+      entry.sessionIdentityKey = sessionIdentityForLifecycle(entry);
       updateWindowInventory(entry, group, now, this.missingGraceMs, this.retentionMs);
       this.entries.set(lifecycleKey, entry);
       seen.add(lifecycleKey);
@@ -286,6 +321,9 @@ export class MeetingLifecycleRegistry {
         lifecycleState: entry.state,
         lifecycleEpoch: entry.epoch,
         lifecycleEvent: eventType,
+        sessionIdentityKey: entry.sessionIdentityKey,
+        sessionDurableIdentity: isDurableMeetingKey(entry.sessionIdentityKey),
+        lifecycleIdentityKey: entry.identityKey,
       });
       if (eventType) events.push(makeEvent(eventType, entry, eventFromState));
     }
@@ -319,7 +357,14 @@ export class MeetingLifecycleRegistry {
     const decorated = rows.map((observation) => {
       const lifecycleKey = meetingLifecycleKey(observation);
       const metadata = lifecycleKey ? metadataByKey.get(lifecycleKey) : null;
-      return metadata ? { ...observation, lifecycleKey, ...metadata } : observation;
+      return metadata ? {
+        ...observation,
+        lifecycleKey,
+        identityKey: metadata.sessionIdentityKey || observation.identityKey,
+        durableIdentity: metadata.sessionDurableIdentity ?? observation.durableIdentity,
+        lifecycleIdentityKey: metadata.lifecycleIdentityKey || observation.identityKey,
+        ...metadata,
+      } : observation;
     });
 
     return {
@@ -327,6 +372,31 @@ export class MeetingLifecycleRegistry {
       events,
       snapshot: this.getSnapshot(),
     };
+  }
+
+  /**
+   * Record a user-initiated Contexa stop for one browser Webex session. This is a
+   * suppression marker, not provider-confirmed terminal evidence: the same active
+   * surface must stay blocked. A later `joining` observation signals navigation to
+   * the next Webex call and advances the lifecycle epoch.
+   */
+  markManuallyEnded(sessionIdentityKey, { now = Date.now() } = {}) {
+    const wanted = cleanText(sessionIdentityKey);
+    if (!wanted) return false;
+
+    for (const entry of this.entries.values()) {
+      if (String(entry.provider || '').toLowerCase() !== 'webex'
+        || String(entry.source || '').toLowerCase() !== 'browser_window') continue;
+      if (String(entry.sessionIdentityKey || sessionIdentityForLifecycle(entry)) !== wanted) continue;
+
+      entry.state = 'ended';
+      entry.terminalAt = now;
+      entry.missingSince = null;
+      entry.lastSeenAt = now;
+      entry.manualEndPending = true;
+      return true;
+    }
+    return false;
   }
 
   getSnapshot() {
@@ -344,7 +414,17 @@ export class MeetingLifecycleRegistry {
  */
 export function lifecycleEventMatchesRestartBlock(event, block) {
   if (!event || event.type !== 'rejoined' || !block) return false;
-  if (!restartBlockMatchesIdentity(block, event.identityKey)) return false;
-  const durable = block.stableIdentity === true || isDurableMeetingKey(event.identityKey);
-  return durable || Number(event.pid) === Number(block.pid);
+  if (restartBlockMatchesIdentity(block, event.identityKey)) {
+    const durable = block.stableIdentity === true || isDurableMeetingKey(event.identityKey);
+    return durable || Number(event.pid) === Number(block.pid);
+  }
+
+  // A Webex browser HWND is the stable anchor, while each later call gets a
+  // `-callN` suffix. A confirmed new-call epoch should clear the older block on
+  // that same window, but must not clear blocks belonging to another PID/HWND.
+  const webexBase = (value) => String(value || '').match(/^(webex:window:\d+:[A-Za-z0-9_-]{1,80}?)(?:-call\d+)?$/i)?.[1] || '';
+  const blockedBase = webexBase(block.key);
+  const eventBase = webexBase(event.identityKey);
+  return Boolean(blockedBase && eventBase && blockedBase === eventBase
+    && Number(event.pid) === Number(block.pid));
 }

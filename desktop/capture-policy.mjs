@@ -238,6 +238,12 @@ export function selectStartCandidate(matches, blocks, now, keyOf, registrySnapsh
     if (ambiguousProcessIds.has(pid)) return false;
     const state = String(row?.state || '').toLowerCase();
     if (['left', 'ended', 'temporarily_missing', 'unknown'].includes(state)) return false;
+    // A Webex browser pre-join screen is a detection candidate, not a live meeting
+    // session. Wait for the window to expose its in-meeting surface before starting
+    // audio capture; this prevents a second session when the page title changes on join.
+    if (String(row?.provider || '').toLowerCase() === 'webex'
+      && String(row?.source || '').toLowerCase() === 'browser_window'
+      && state === 'joining') return false;
     // Normal background windows must never steal the capture slot. Webex Desktop is
     // the sole exception: an inspected `End meeting` accessibility control is direct
     // evidence that a call is active, even while Contexa or another window has focus.

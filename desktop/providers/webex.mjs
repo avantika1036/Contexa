@@ -79,14 +79,36 @@ export function detectWebexWindow(processName, title, metadata = {}) {
   }
 
   if (isBrowserProcess(processName) && BROWSER_MEETING_TITLE.test(value)) {
-    return makeProviderMatch({
+    const meetingId = extractLabeledMeetingId(value);
+    const pid = Number(metadata.pid);
+    const windowId = String(metadata.windowId || '');
+    const hasWindowIdentity = Number.isInteger(pid) && pid > 0
+      && /^[A-Za-z0-9_-]{1,80}$/.test(windowId);
+    const match = makeProviderMatch({
       provider: 'webex',
       source: 'browser_window',
       rule: 'webex_browser_meeting_title',
       processName,
-      meetingId: extractLabeledMeetingId(value),
-      confidence: /\bmeeting\s*(?:id|number)|\bcall\s*id\b/i.test(value) ? 'high' : 'medium',
+      meetingId,
+      confidence: meetingId ? 'high' : 'medium',
     });
+
+    // Browser window titles change as Webex moves from its pre-join screen to the
+    // in-meeting screen. When no explicit meeting ID is exposed, bind those title
+    // variants to the same top-level HWND rather than treating each title as a call.
+    // A distinct browser window still gets a distinct identity (and remains subject
+    // to same-process audio arbitration).
+    if (!meetingId && hasWindowIdentity) {
+      return {
+        ...match,
+        identityKey: `webex:browser-window:${pid}:${windowId}`,
+        evidence: [
+          ...match.evidence,
+          { kind: 'webex_browser_window_identity', value: `${pid}:${windowId}` },
+        ],
+      };
+    }
+    return match;
   }
 
   return null;

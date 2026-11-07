@@ -54,3 +54,25 @@ Do not edit or redact the log's process IDs, HWNDs, identity keys, state transit
 ## Pass criteria
 
 A provider variant passes only when its live log demonstrates correct positive detection, idle false-positive rejection, lifecycle transitions, and session continuity. A passing Node fixture suite alone is not a live-provider pass. Record unavailable providers as **not tested**, not passed.
+
+## Webex browser pre-join continuity
+
+The Webex browser adapter uses a PID/HWND-scoped identity when the page title does not expose an explicit meeting ID. This keeps title variants such as `Get ready to join` and `In meeting` attached to one lifecycle entry for the same top-level browser window.
+
+A Webex browser `joining` observation remains visible to the lifecycle registry but is not eligible to start audio capture. Capture starts only after the browser window exposes its in-meeting surface. When the same window later reports explicit `left`/`ended` evidence and a new call begins, the lifecycle epoch produces a distinct `webex:window:<pid>:<hwnd>-callN` session identity.
+
+Separate Webex top-level browser windows remain independent. If two such windows in the same browser process are detected, process-level capture remains fail-closed because it cannot isolate their audio. The current window-title detector cannot distinguish multiple Webex tabs inside one top-level browser window; meeting-tab isolation remains a Phase 3 requirement.
+
+### Webex browser live retest
+
+1. Open a Webex link and stop on `Get ready to join`. Expected: a `joining` observation, with **no** `Automatic meeting capture started` line.
+2. Join the meeting. Expected: the same `webex:window:<pid>:<hwnd>` identity changes to `candidate`/`active`, followed by exactly one session and capture start.
+3. Leave using Webex's own Leave control. Expected: a terminal observation and capture stop.
+4. Start another Webex call in the same browser window. Expected: a new `...-call2` identity and a new session only after entering the call.
+5. Open two independent Webex meetings in separate top-level browser windows in the same PID. Expected: capture is paused by the existing ambiguity safeguard.
+
+A passing automated regression suite does not replace this live Windows retest.
+
+### Webex browser repeat-call validation
+
+When the user ends a Webex browser session from the Contexa workspace, the same in-meeting title must remain suppressed. A fresh `joining` / pre-join observation in that same browser window advances the Webex lifecycle epoch and clears only the previous call's restart block. Capture starts only after a subsequent in-meeting (`candidate` or active) observation. A same-title active surface by itself is not sufficient evidence of a new call.

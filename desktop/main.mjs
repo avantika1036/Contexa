@@ -1316,7 +1316,7 @@ async function monitorMeetingWindows() {
       if (transition.type === 'same-window') {
         currentCapture.lastMatchedAt = now;
         if (currentCapture.detectionState === 'browser-tab-unverified') {
-          console.info(`Google Meet window became identifiable again for session ${currentCapture.meetingId}; continuing the same capture.`);
+          console.info(`Meeting window became identifiable again for session ${currentCapture.meetingId}; continuing the same capture.`);
         }
         currentCapture.detectionState = 'meeting-window-confirmed';
       } else if (transition.type === 'same-meeting-identity-upgrade') {
@@ -1517,6 +1517,10 @@ async function endAutoCapturedMeeting(meetingId) {
     // Block only the just-ended meeting identity. Other providers (for example Zoom)
     // remain eligible on the next detector poll.
     restartBlocks = addRestartBlock(restartBlocks, plan.restartBlock);
+    if (String(currentCapture.provider || '').toLowerCase() === 'webex'
+      && lifecycleRegistry.markManuallyEnded(currentCapture.sessionKey, { now: Date.now() })) {
+      console.info(`[Meeting lifecycle] Webex session ${currentCapture.sessionKey} was manually ended in Contexa; waiting for a fresh pre-join surface before admitting the next call.`);
+    }
     await stopCapture('Meeting ended from the Contexa workspace', { persistSession: false });
   }
 
