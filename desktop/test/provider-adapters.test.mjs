@@ -4,10 +4,11 @@ import { detectProviderWindow } from '../providers/index.mjs';
 import { createMeetingObservation } from '../meeting-observation.mjs';
 
 const positiveFixtures = [
-  // Google Meet: call code and provider page-title variants.
+  // Google Meet: call-code-specific browser meeting titles. Generic landing pages
+  // are intentionally excluded so they cannot suppress another provider in Chrome.
   { provider: 'google_meet', process: 'chrome', title: 'Meet - abc-defg-hij', source: 'browser_window', confidence: 'high' },
-  { provider: 'google_meet', process: 'msedge', title: 'Google Meet - Weekly sync', source: 'browser_window', confidence: 'medium' },
-  { provider: 'google_meet', process: 'firefox', title: 'meet.google.com', source: 'browser_window', confidence: 'medium' },
+  { provider: 'google_meet', process: 'msedge', title: 'Meet - xyz-abcd-efg - Google Meet', source: 'browser_window', confidence: 'high' },
+  { provider: 'google_meet', process: 'firefox', title: 'Meet - rst-uvwx-yza', source: 'browser_window', confidence: 'high' },
   { provider: 'google_meet', process: 'brave', title: 'Meet - xyz-abcd-efg', source: 'browser_window', confidence: 'high' },
 
   // Zoom: native client and browser meeting surfaces.
@@ -16,6 +17,9 @@ const positiveFixtures = [
   { provider: 'zoom', process: 'chrome', title: 'Zoom Meeting - zoom.us', source: 'browser_window', confidence: 'medium' },
   { provider: 'zoom', process: 'Zoom', title: 'Zoom Meeting - Meeting ID: 123456789', source: 'native_window', confidence: 'high' },
   { provider: 'zoom', process: 'msedge', title: 'Webinar - Zoom', source: 'browser_window', confidence: 'medium' },
+  // Zoom web client can expose the joined personal-room name without the Zoom brand.
+  { provider: 'zoom', process: 'chrome', title: "Avantika's Personal Meeting Room", source: 'browser_window', confidence: 'medium' },
+  { provider: 'zoom', process: 'msedge', title: 'Personal Meeting Room - Microsoft Edge', source: 'browser_window', confidence: 'medium' },
 
   // Teams: current ms-teams.exe, the meeting module host, classic Teams, and browser.
   { provider: 'teams', process: 'ms-teams.exe', title: 'Design review - Meeting in progress', source: 'native_window', confidence: 'medium' },
@@ -53,6 +57,8 @@ const negativeFixtures = [
   ['chrome', 'Google Docs - Weekly planning'],
   ['chrome', 'Meet settings - Google Chrome'],
   ['chrome', 'meet.google.com wants to use your microphone'],
+  ['notepad', "Avantika's Personal Meeting Room"],
+  ['chrome', 'Personal Meeting Room - Zoom Settings'],
   ['Zoom', 'Zoom Workplace'],
   ['Zoom', 'Zoom Home'],
   ['Zoom', 'Zoom Settings'],
@@ -109,7 +115,7 @@ test('the shared observation contract preserves provider-specific confidence and
 
 test('provider adapters retain explicit joining, leave, and end title surfaces for lifecycle classification', () => {
   const cases = [
-    ['chrome', 'You left this meeting - Google Meet', 'left'],
+    ['chrome', 'Meet - abc-defg-hij - You left this meeting - Google Meet', 'left'],
     ['Zoom', 'Meeting has ended - Zoom Meeting', 'ended'],
     ['ms-teams.exe', 'Waiting for the organizer', 'joining'],
     ['ms-teams.exe', 'You left the meeting', 'left'],
@@ -245,4 +251,73 @@ test('a previously verified Webex call remains detectable from explicitly stale 
   assert.equal(match.identityKey, 'webex:window:18760:2954308');
   assert.equal(match.lifecycleState, 'active');
   assert.ok(match.evidence.some((item) => item.kind === 'webex_accessibility' && item.value === 'end-meeting-control-present'));
+});
+
+const supportedBrowserProcesses = [
+  'chrome.exe',
+  'msedge.exe',
+  'firefox.exe',
+  'brave.exe',
+  'opera.exe',
+  'opera_gx.exe',
+  'vivaldi.exe',
+];
+
+const browserProviderFixtures = [
+  { provider: 'google_meet', title: 'Meet - abc-defg-hij' },
+  { provider: 'zoom', title: 'Zoom Meeting - zoom.us' },
+  { provider: 'teams', title: 'Meeting | Microsoft Teams' },
+  { provider: 'webex', title: 'Webex Meeting - Cisco Webex' },
+];
+
+test('every meeting provider is recognized in every declared browser process family', () => {
+  for (const processName of supportedBrowserProcesses) {
+    for (const fixture of browserProviderFixtures) {
+      const match = detectProviderWindow(processName, fixture.title);
+      assert.ok(match, `${processName}: ${fixture.title} should be recognized`);
+      assert.equal(match.provider, fixture.provider, `${processName}: ${fixture.title}`);
+      assert.equal(match.source, 'browser_window', `${processName}: ${fixture.title}`);
+    }
+  }
+});
+
+test('browser meeting titles do not create provider matches from unrelated processes', () => {
+  for (const fixture of browserProviderFixtures) {
+    assert.equal(
+      detectProviderWindow('notepad.exe', fixture.title),
+      null,
+      `notepad.exe: ${fixture.title} should be rejected`,
+    );
+  }
+});
+
+test('all browser meeting providers preserve joining, left, and ended lifecycle evidence', () => {
+  const lifecycleFixtures = [
+    ['google_meet', 'chrome.exe', 'Waiting for the host - Google Meet'],
+    ['google_meet', 'chrome.exe', 'Meet - abc-defg-hij - You left this meeting - Google Meet'],
+    ['google_meet', 'chrome.exe', 'Meet - abc-defg-hij - Meeting has ended - Google Meet'],
+    ['zoom', 'msedge.exe', 'Joining meeting - Zoom'],
+    ['zoom', 'msedge.exe', 'You left the meeting - Zoom'],
+    ['zoom', 'msedge.exe', 'Meeting has ended - Zoom'],
+    ['teams', 'chrome.exe', 'Waiting for the organizer - Meeting | Microsoft Teams'],
+    ['teams', 'chrome.exe', 'You left the meeting - Microsoft Teams'],
+    ['teams', 'chrome.exe', 'Meeting has ended - Microsoft Teams'],
+    ['webex', 'msedge.exe', 'Connecting to meeting - Webex'],
+    ['webex', 'msedge.exe', 'You left the meeting - Webex'],
+    ['webex', 'msedge.exe', 'Meeting has ended - Webex'],
+  ];
+  const expectedStates = ['joining', 'left', 'ended'];
+
+  lifecycleFixtures.forEach(([provider, processName, title], index) => {
+    const observation = createMeetingObservation({
+      processName,
+      pid: 9100 + index,
+      title,
+      foreground: true,
+      windowId: `provider-lifecycle-${index}`,
+    });
+    assert.ok(observation, `${provider}: ${title} should be detected`);
+    assert.equal(observation.provider, provider, `${provider}: ${title}`);
+    assert.equal(observation.state, expectedStates[index % expectedStates.length], `${provider}: ${title}`);
+  });
 });

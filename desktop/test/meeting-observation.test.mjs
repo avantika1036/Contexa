@@ -128,6 +128,51 @@ test('only returns supported meeting observations and preserves HWND identity', 
   assert.equal(observations[0].observedAt, 555);
 });
 
+test('an unjoined Google Meet landing page cannot suppress a Zoom meeting in the same browser process', () => {
+  const observations = normalizeMeetingObservations([
+    {
+      pid: 36380,
+      processName: 'chrome',
+      title: 'Google Meet - Google Chrome',
+      foreground: false,
+      windowId: 'meet-home-hwnd',
+    },
+    {
+      pid: 36380,
+      processName: 'chrome',
+      title: "Avantika Pandey's Personal Meeting Room",
+      foreground: true,
+      windowId: 'zoom-room-hwnd',
+    },
+  ]);
+
+  assert.equal(observations.length, 1);
+  assert.equal(observations[0].provider, 'zoom');
+  assert.equal(observations[0].windowId, 'zoom-room-hwnd');
+
+  const selected = selectStartCandidate(
+    observations,
+    [],
+    Date.now(),
+    (item) => item.identityKey,
+  ).candidate;
+  assert.equal(selected?.provider, 'zoom');
+});
+
+test('an explicit Google Meet waiting-room title remains a joining observation without a call code', () => {
+  const observation = createMeetingObservation({
+    pid: 36380,
+    processName: 'chrome',
+    title: 'Waiting for the host - Google Meet',
+    foreground: true,
+    windowId: 'meet-waiting-hwnd',
+  });
+
+  assert.equal(observation?.provider, 'google_meet');
+  assert.equal(observation?.state, 'joining');
+  assert.equal(observation?.durableIdentity, false);
+});
+
 test('returns null when a window cannot be assigned to a supported provider', () => {
   assert.equal(createMeetingObservation({
     pid: 1, processName: 'notepad', title: 'Weekly notes', foreground: true,
@@ -174,24 +219,6 @@ test('promotes a Google Meet call code as active when the capture started before
     processId: 36380, processName: 'chrome', sessionKey: 'browser:*',
   });
   assert.equal(marked[0].state, 'active');
-});
-
-test('promotes a later Google Meet call code for the same HWND when capture began from a page-title fallback', () => {
-  const observations = normalizeMeetingObservations([
-    { pid: 35724, processName: 'msedge', title: 'Meet - fai-wivv-szk', foreground: true, windowId: 'edge-meet-hwnd' },
-    { pid: 35724, processName: 'msedge', title: 'Meet - emh-saes-zmn', foreground: false, windowId: 'edge-other-hwnd' },
-  ]);
-  const marked = markActiveMeetingObservations(observations, {
-    processId: 35724,
-    processName: 'msedge',
-    provider: 'google_meet',
-    windowId: 'edge-meet-hwnd',
-    sessionKey: 'browser:google meet: online web and video conferencing calls',
-  });
-
-  const states = Object.fromEntries(marked.map((item) => [item.identityKey, item.state]));
-  assert.equal(states['meet:fai-wivv-szk'], 'active');
-  assert.equal(states['meet:emh-saes-zmn'], 'background');
 });
 
 
