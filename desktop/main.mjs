@@ -23,6 +23,8 @@ import { FramePacer } from './frame-pacer.mjs';
 import { SampleQueue } from './sample-queue.mjs';
 import { measurePcm16StereoChannel, isPcmChannelActive } from './audio-meter.mjs';
 import { resolveStableMeetingWindow } from './meeting-identity.mjs';
+import { createTabAudioBridge } from './tab-audio-bridge.mjs';
+import { resolveAudioCapturePlan } from './audio-capture-policy.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -59,6 +61,7 @@ const FRAME_SAMPLES = PCM_RATE * OUTPUT_FRAME_MS / 1000;
 let tray;
 let mainWindow = null;
 let uiServer = null;
+let tabAudioBridge = null;
 let isQuitting = false;
 let shutdownInProgress = false;
 let shutdownComplete = false;
@@ -71,6 +74,7 @@ let lastCaptureError = '';
 let lastStartAttemptKey = '';
 let lastStartAttemptAt = 0;
 let serviceBootstrapPromise = null;
+let localServicesStartPromise = null;
 let migrationPromise = null;
 let migrationsApplied = false;
 const continuity = new SessionContinuity({ graceMs: SESSION_GRACE_MS });
@@ -620,6 +624,21 @@ async function runSessionCleanup() {
   }
 }
 
+function startLocalServices() {
+  if (localServicesStartPromise) return localServicesStartPromise;
+  localServicesStartPromise = (async () => {
+    const ready = await ensureLocalServices();
+    if (!ready) {
+      tray?.displayBalloon?.({ title: 'Contexa is waiting for local services', content: 'Open Contexa to see setup details. Docker, the backend and database may need attention.' });
+      return false;
+    }
+    await runSessionCleanup();
+    if (settings.autoCaptureEnabled) startMonitoring();
+    return true;
+  })().finally(() => { localServicesStartPromise = null; });
+  return localServicesStartPromise;
+}
+
 async function createMeeting(title, sessionKey, processName, captureKey = sessionKey) {
   const meeting = await createMeetingSession({ apiBase: API_BASE, title, sessionKey, captureKey, processName });
   if (captureKey && captureKey !== sessionKey) {
@@ -679,6 +698,7 @@ async function startCaptureForWindow(windowInfo) {
   const title = windowInfo.title || `${windowInfo.processName} meeting`;
   const sessionKey = windowInfo.identityKey || meetingKey(windowInfo.processName, title);
   const captureKey = meetingCaptureKey(windowInfo);
+  const { browserTabCaptureOnly, chromeTabCaptureOnly, useProcessLoopback } = resolveAudioCapturePlan(windowInfo.processName);
   if (['zoom', 'teams', 'webex'].includes(String(windowInfo.provider || '').toLowerCase())) {
     console.info(`[Meeting session] provider=${windowInfo.provider} process=${windowInfo.pid} window=${windowInfo.windowId || 'unavailable'} semanticKey=${sessionKey} recoveryKey=${captureKey || 'unavailable'}`);
   }
@@ -973,16 +993,28 @@ Transcription continues in the current meeting session.` });
       sample_rate: PCM_RATE,
       channels: 2,
       multichannel: true,
-      mime_type: 'audio/pcm;encoding=linear16;rate=48000;channels=2;left=meeting;right=microphone',
+      mime_type: browserTabCaptureOnly
+        ? 'audio/pcm;encoding=linear16;rate=48000;channels=2;left=meeting-tab;right=microphone'
+        : 'audio/pcm;encoding=linear16;rate=48000;channels=2;left=meeting-process;right=microphone',
     }));
     await waitForTranscriptionReady(socket);
 
-    // Capture only the detected meeting process tree (not OS-wide playback), plus
-    // the user's microphone. Both sources remain separate in stereo PCM.
-    loopbackCapture = new loopback.LoopbackCapture();
-    loopbackCapture.start(windowInfo.pid, true, (chunk) => {
-      if (Buffer.isBuffer(chunk)) appQueue.push(stereoPcmToMono(chunk));
-    });
+    // Chrome browser audio is never captured at process scope. The Contexa extension
+    // must attach an explicitly user-authorized meeting-tab stream to appQueue instead.
+    // Native meeting clients retain process loopback. Other browser processes are
+    // deliberately microphone-only until an isolated tab-capture extension exists.
+    if (!useProcessLoopback) {
+      if (chromeTabCaptureOnly) {
+        console.info(`[Chrome tab audio] Waiting for the user to click the Contexa extension on the detected meeting tab (PID ${windowInfo.pid}). Browser-wide process loopback is disabled.`);
+      } else {
+        console.info(`[Isolated browser audio] ${windowInfo.processName} is detected, but no tab-capture extension is installed for this browser. Browser-wide process loopback is disabled; only the microphone channel is available.`);
+      }
+    } else {
+      loopbackCapture = new loopback.LoopbackCapture();
+      loopbackCapture.start(windowInfo.pid, true, (chunk) => {
+        if (Buffer.isBuffer(chunk)) appQueue.push(stereoPcmToMono(chunk));
+      });
+    }
 
     // Pin the active Windows endpoint by its current device ID. If Windows invalidates
     // it during headset insertion/removal, recoverMicrophoneInput re-enumerates devices
@@ -1002,7 +1034,13 @@ Transcription continues in the current meeting session.` });
     }
     if (socket.readyState !== WebSocket.OPEN) throw new Error('The transcription WebSocket closed before capture started.');
     if (appQueue.totalSamples < FRAME_SAMPLES) {
-      console.warn(`Meeting process audio has not produced a full buffer yet (PID ${windowInfo.pid}). Capture is starting with mic channel only until the app begins rendering audio.`);
+      if (browserTabCaptureOnly) {
+        console.info(chromeTabCaptureOnly
+          ? 'Chrome tab audio is not connected yet. The microphone channel is live; remote meeting audio will begin only after the Contexa extension is explicitly started on this tab.'
+          : 'Isolated tab audio is not available for this browser yet. Browser-wide process audio remains disabled; only the microphone channel is live.');
+      } else {
+        console.warn(`Meeting process audio has not produced a full buffer yet (PID ${windowInfo.pid}). Capture is starting with mic channel only until the app begins rendering audio.`);
+      }
     }
 
     // 700 ms of audio time (not wall-clock time) after the last audible frame is still forwarded,
@@ -1085,6 +1123,13 @@ Transcription continues in the current meeting session.` });
       detectionState: 'meeting-window-confirmed',
       socket,
       loopbackCapture,
+      appQueue,
+      browserTabCaptureOnly,
+      chromeTabCaptureOnly,
+      tabAudioStatus: browserTabCaptureOnly
+        ? chromeTabCaptureOnly ? (tabAudioBridge ? 'waiting_for_authorization' : 'bridge_unavailable') : 'unsupported_browser'
+        : null,
+      tabAudioSource: null,
       micReader,
       stopMicReader,
       mixerTimer,
@@ -1094,10 +1139,27 @@ Transcription continues in the current meeting session.` });
       microphoneDevice: micDevice?.name || null,
       stopping: false,
     };
+    // Tell every authorized extension tab that a desktop meeting is active. This also
+    // prevents link adoption from navigating the persistent tab during native meetings.
+    tabAudioBridge?.setMeetingState({ active: true });
+    // Reuse a tab authorization from an earlier meeting in this same Chrome tab/window.
+    // The bridge only opens its audio gate after matching this active meeting session.
+    if (chromeTabCaptureOnly) tabAudioBridge?.attachCurrentMeeting();
     microphoneCaptureReady = true;
     lastCaptureError = '';
-    console.info(`Automatic meeting capture started: ${title} (PID ${windowInfo.pid}); stereo channel 0=meeting audio, channel 1=local microphone; raw audio is not stored.`);
-    tray?.displayBalloon?.({ title: 'Contexa is capturing a meeting', content: `${title}\nMeeting audio and your microphone are transcribed on separate channels. Raw audio is not saved.` });
+    console.info(`Automatic meeting capture started: ${title} (PID ${windowInfo.pid}); stereo channel 0=${browserTabCaptureOnly ? (chromeTabCaptureOnly ? 'authorized Chrome meeting-tab audio' : 'isolated browser tab audio (not yet connected)') : 'meeting-process audio'}, channel 1=local microphone; raw audio is not stored.`);
+    const chromeTabAudioConnected = chromeTabCaptureOnly && currentCapture?.tabAudioStatus === 'connected';
+    const captureNotice = browserTabCaptureOnly
+      ? chromeTabCaptureOnly
+        ? chromeTabAudioConnected
+          ? `${title}\nMeeting-tab audio is connected. Authorization lasts while Chrome and Contexa remain open; restarting either app, closing the tab, or moving it to another Chrome window requires authorization again.`
+          : `${title}\nMeeting-tab audio is not connected. Click the Contexa extension on this meeting tab to authorize it. Authorization resets when Chrome or Contexa restarts, or when this tab closes or moves. Until connected, only your microphone is captured; browser-wide audio is never captured.`
+        : `${title}\nThis browser does not have a Contexa tab-capture extension yet. Browser-wide audio is disabled; only your microphone is captured.`
+      : `${title}\nMeeting-process audio and your microphone are transcribed on separate channels. Raw audio is not stored.`;
+    tray?.displayBalloon?.({
+      title: chromeTabCaptureOnly && !chromeTabAudioConnected ? 'Chrome meeting detected' : 'Contexa is capturing a meeting',
+      content: captureNotice,
+    });
     updateTrayMenu();
   } catch (error) {
     console.error('Could not start automatic meeting capture:', error);
@@ -1123,10 +1185,12 @@ Transcription continues in the current meeting session.` });
   }
 }
 
-async function stopCapture(reason = 'Meeting window disappeared', { endNow = false, suspendOnly = false, persistSession = true } = {}) {
+async function stopCapture(reason = 'Meeting window disappeared', { endNow = false, suspendOnly = false, persistSession = true, allowNextMeeting = false } = {}) {
   const capture = currentCapture;
   if (!capture || capture.stopping) return;
   capture.stopping = true;
+  tabAudioBridge?.stopMeeting(capture.meetingId, reason, { allowNextMeeting });
+  tabAudioBridge?.setMeetingState({ active: false, allowNextMeeting });
   currentCapture = null;
   clearInterval(capture.mixerTimer);
   try { capture.stopMicReader?.(); } catch (error) { console.warn('Microphone shutdown warning:', error); }
@@ -1292,7 +1356,7 @@ async function monitorMeetingWindows() {
         });
         console.info(`Provider window explicitly reports ${transition.window.state}; finalizing capture for ${currentCapture.meetingId}.`);
         meetingHandoffTracker.reset();
-        await stopCapture(`Provider reported meeting ${transition.window.state}`, { endNow: true });
+        await stopCapture(`Provider reported meeting ${transition.window.state}`, { endNow: true, allowNextMeeting: true });
         return;
       }
 
@@ -1362,7 +1426,7 @@ async function monitorMeetingWindows() {
           windowId: currentCapture.windowId,
           until: Date.now() + IDLE_RESTART_BLOCK_MS,
         });
-        await stopCapture(`A different meeting identity was detected (${currentCapture.sessionKey} → ${meetingKey(differentIdentifiedMeeting.processName, differentIdentifiedMeeting.title)})`, { endNow: true });
+        await stopCapture(`A different meeting identity was detected (${currentCapture.sessionKey} → ${meetingKey(differentIdentifiedMeeting.processName, differentIdentifiedMeeting.title)})`, { endNow: true, allowNextMeeting: true });
         await startCaptureForWindow(differentIdentifiedMeeting);
         return;
       } else if (transition.type === 'same-meeting-new-process') {
@@ -1433,6 +1497,9 @@ function getDesktopStatus() {
     autoCaptureEnabled: Boolean(settings.autoCaptureEnabled),
     captureActive: Boolean(currentCapture),
     meetingTitle: currentCapture?.title ?? null,
+    captureMode: currentCapture?.browserTabCaptureOnly ? 'browser_tab' : currentCapture ? 'process_loopback' : null,
+    tabAudioStatus: currentCapture?.tabAudioStatus ?? null,
+    tabAudioTitle: currentCapture?.tabAudioSource?.title ?? null,
     microphoneAvailable: currentCapture ? Boolean(currentCapture.microphoneAvailable) : false,
     microphoneStatus: currentCapture?.microphoneStatus ?? 'unavailable',
     microphoneDevice: currentCapture?.microphoneDevice ?? null,
@@ -1464,8 +1531,8 @@ async function enableAutoCapture() {
       defaultId: 0,
       cancelId: 1,
       title: 'Enable Contexa Auto Capture',
-      message: 'Contexa will detect supported meeting windows and capture their application audio plus your microphone only while a meeting window is detected. The sources are sent on separate audio channels so your voice can be identified as microphone audio.',
-      detail: 'Raw audio is streamed for transcription and is not stored by Contexa. Microphone audio may include nearby room sounds while a recognized meeting is open. Browser process capture may include other audible tabs in that browser. Please notify participants and obtain required permissions. You can pause or quit capture at any time.',
+      message: 'Contexa detects supported meetings and keeps meeting audio and your microphone on separate audio channels. For Chrome meetings, the Contexa extension captures only the meeting tab after you click its toolbar action.',
+      detail: 'Raw audio is streamed for transcription and is not stored by Contexa. Microphone audio may include nearby room sounds while a recognized meeting is open. Chrome tab audio is captured only after you explicitly invoke the Contexa extension on that meeting tab; browser-wide Chrome process audio is not captured. Authorization lasts for the current Chrome and Contexa session. Restarting either app, closing the authorized tab, or moving it to another Chrome window requires authorization again. Later supported meeting invitations can reuse the authorized tab while both apps remain open. Native meeting applications continue to use their application audio source. Please notify participants and obtain required permissions. You can pause or quit capture at any time.',
     });
     if (result.response !== 0) {
       return { ok: false, message: 'Auto Capture was not enabled.', status: getDesktopStatus() };
@@ -1521,7 +1588,7 @@ async function endAutoCapturedMeeting(meetingId) {
       && lifecycleRegistry.markManuallyEnded(currentCapture.sessionKey, { now: Date.now() })) {
       console.info(`[Meeting lifecycle] Webex session ${currentCapture.sessionKey} was manually ended in Contexa; waiting for a fresh pre-join surface before admitting the next call.`);
     }
-    await stopCapture('Meeting ended from the Contexa workspace', { persistSession: false });
+    await stopCapture('Meeting ended from the Contexa workspace', { persistSession: false, allowNextMeeting: true });
   }
 
   return {
@@ -1539,12 +1606,17 @@ ipcMain.handle('contexa:end-auto-captured-meeting', (_event, meetingId) => endAu
 
 function updateTrayMenu() {
   if (!tray) return;
+  const browserAudioHint = currentCapture?.browserTabCaptureOnly
+    ? currentCapture.chromeTabCaptureOnly
+      ? currentCapture.tabAudioStatus === 'connected' ? ' (tab audio connected)' : currentCapture.tabAudioStatus === 'authorized_waiting' ? ' (Chrome tab authorized for this session; waiting for meeting)' : ' (authorize Chrome tab for this session)'
+      : ' (isolated tab audio not yet supported for this browser)'
+    : '';
   tray.setToolTip(currentCapture
-    ? `Contexa — Recording: ${currentCapture.title}${currentCapture.microphoneStatus === 'available' ? '' : ' (microphone reconnecting)'}`
+    ? `Contexa — Recording: ${currentCapture.title}${browserAudioHint}${currentCapture.microphoneStatus === 'available' ? '' : ' (microphone reconnecting)'}`
     : settings.autoCaptureEnabled ? 'Contexa — Watching for meetings' : 'Contexa — Auto Capture paused');
   const menu = Menu.buildFromTemplate([
     { label: currentCapture ? `Capturing: ${currentCapture.title}` : settings.autoCaptureEnabled ? 'Auto Capture is enabled' : 'Auto Capture is paused', enabled: false },
-    { label: 'Open Contexa', click: () => { void openMainWindow(); void ensureLocalServices(); } },
+    { label: 'Open Contexa', click: () => { void openMainWindow(); void startLocalServices(); } },
     { type: 'separator' },
     {
       label: settings.autoCaptureEnabled ? 'Pause Auto Capture' : 'Enable Auto Capture',
@@ -1578,6 +1650,7 @@ app.on('before-quit', (event) => {
         await stopCapture('Contexa is closing; preserving the meeting for recovery', { suspendOnly: true });
       }
     } finally {
+      try { await tabAudioBridge?.close(); } catch (error) { console.warn('Chrome tab-audio bridge shutdown warning:', error?.message || error); }
       try { uiServer?.close(); } catch { /* best effort */ }
       shutdownComplete = true;
       app.quit();
@@ -1602,6 +1675,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
           await stopCapture(`Contexa received ${signal}; preserving the meeting for recovery`, { suspendOnly: true });
         }
       } finally {
+        try { await tabAudioBridge?.close(); } catch { /* best effort */ }
         app.exit(signal === 'SIGINT' ? 130 : 0);
       }
     })();
@@ -1635,7 +1709,7 @@ if (!app.requestSingleInstanceLock()) {
         cancelId: 1,
         title: 'Set up Contexa Desktop',
         message: 'Enable hands-free meeting capture?',
-        detail: 'When enabled, Contexa watches window titles for supported meeting applications. It captures that application’s audio process plus the microphone only while a supported meeting window is detected, keeping meeting playback and your mic on separate channels. Raw audio is streamed for transcription and is not stored. Browser process capture can include other audible tabs in that browser. You remain responsible for participant notice and consent. You can enable or pause capture later from the main window or system tray.',
+        detail: 'When enabled, Contexa watches for supported meeting windows. For Chrome, click the Contexa extension on a detected meeting tab to authorize it. That authorization lasts only while Chrome and Contexa remain open; restarting either app, closing the tab, or moving it to another Chrome window requires authorization again. Later supported meetings can reuse the authorized tab while both apps remain open. Contexa forwards audio only from the matching authorized tab and never captures all Chrome-process audio. Native meeting applications continue to use their application audio source. Your microphone remains on a separate channel. Raw audio is streamed for transcription and is not stored. You remain responsible for participant notice and consent. You can revoke tab authorization by clicking the extension again, or enable/pause automatic capture from the main window or system tray.',
       });
       settings.firstRunPromptSeen = true;
       if (result.response === 0) {
@@ -1653,6 +1727,30 @@ if (!app.requestSingleInstanceLock()) {
     await saveSettings();
     setStartupEnabled(settings.autoCaptureEnabled);
 
+    try {
+      tabAudioBridge = await createTabAudioBridge({
+        getCapture: () => currentCapture,
+        onStatus: (event) => {
+          if (currentCapture && (!event.meetingId || String(currentCapture.meetingId) === String(event.meetingId))) {
+            if (event.status === 'connected') currentCapture.tabAudioStatus = 'connected';
+            else if (event.status === 'paused' || event.status === 'authorized' || event.status === 'authorized_waiting' || event.status === 'unsupported_navigation' || event.status === 'tab_moved') currentCapture.tabAudioStatus = 'authorized_waiting';
+            else if (event.status === 'revoked' || event.status === 'disconnected') currentCapture.tabAudioStatus = 'waiting_for_authorization';
+          }
+          if (event.status === 'connected') {
+            console.info(`[Chrome tab audio] authorized tab source attached to meeting ${event.meetingId}.`);
+          } else if (event.status === 'disconnected') {
+            console.warn(`[Chrome tab audio] tab audio authorization disconnected for meeting ${event.meetingId}; browser process loopback remains disabled.`);
+          } else {
+            console.info(`[Chrome tab audio] source ${event.status} for meeting ${event.meetingId || 'none'}.`);
+          }
+          updateTrayMenu();
+        },
+      });
+      console.info(`[Chrome tab audio] Local native-messaging relay ready on 127.0.0.1:${tabAudioBridge.port}.`);
+    } catch (error) {
+      tabAudioBridge = null;
+      console.error('Could not initialize the Chrome tab-audio bridge:', error?.message || error);
+    }
 
     const iconPath = path.join(__dirname, 'assets', 'contexa-tray.png');
     tray = new Tray(nativeImage.createFromPath(iconPath));
@@ -1666,15 +1764,11 @@ if (!app.requestSingleInstanceLock()) {
     // Bring the API/database up and finish stale-session cleanup BEFORE detection starts.
     // Otherwise the first monitor tick can create/reuse a meeting while cleanup is still
     // closing stale rows from the previous Electron process.
-    void ensureLocalServices().then(async (ready) => {
-      if (!ready) {
-        tray?.displayBalloon?.({ title: 'Contexa is waiting for local services', content: 'Open Contexa to see setup details. Docker, the backend and database may need attention.' });
-        return;
-      }
-      await runSessionCleanup();
-      if (settings.autoCaptureEnabled) startMonitoring();
-    });
+    void startLocalServices();
   });
 
-  app.on('second-instance', () => { void openMainWindow(); });
+  app.on('second-instance', () => {
+    void openMainWindow();
+    if (tray) void startLocalServices();
+  });
 }

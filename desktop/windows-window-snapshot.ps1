@@ -65,5 +65,71 @@ public static class ContexaBasicWindowEnumerator {
 }
 '@
 
+function ConvertTo-ContexaJsonString {
+  param(
+    [AllowNull()]
+    [string]$Value
+  )
+
+  if ($null -eq $Value) { return 'null' }
+
+  $builder = New-Object System.Text.StringBuilder
+  [void]$builder.Append('"')
+
+  for ($index = 0; $index -lt $Value.Length; $index++) {
+    $character = $Value[$index]
+    $code = [int][char]$character
+
+    if ($code -eq 34) {
+      [void]$builder.Append('\"')
+    } elseif ($code -eq 92) {
+      [void]$builder.Append('\\')
+    } elseif ($code -eq 8) {
+      [void]$builder.Append('\b')
+    } elseif ($code -eq 9) {
+      [void]$builder.Append('\t')
+    } elseif ($code -eq 10) {
+      [void]$builder.Append('\n')
+    } elseif ($code -eq 12) {
+      [void]$builder.Append('\f')
+    } elseif ($code -eq 13) {
+      [void]$builder.Append('\r')
+    } elseif ($code -lt 32) {
+      [void]$builder.Append(('\u{0:x4}' -f $code))
+    } else {
+      [void]$builder.Append($character)
+    }
+  }
+
+  [void]$builder.Append('"')
+  return $builder.ToString()
+}
+
 $rows = [ContexaBasicWindowEnumerator]::GetWindows()
-ConvertTo-Json -InputObject @($rows) -Compress -Depth 3
+$serializedRows = New-Object 'System.Collections.Generic.List[string]'
+
+foreach ($row in $rows) {
+  $pidJson = ([int]$row.pid).ToString([System.Globalization.CultureInfo]::InvariantCulture)
+  $foregroundJson = 'false'
+  if ([bool]$row.foreground) { $foregroundJson = 'true' }
+  $foregroundProcessIdJson = ([int]$row.foregroundProcessId).ToString([System.Globalization.CultureInfo]::InvariantCulture)
+
+  $serializedRow = '{' +
+    '"pid":' + $pidJson +
+    ',"processName":' + (ConvertTo-ContexaJsonString ([string]$row.processName)) +
+    ',"title":' + (ConvertTo-ContexaJsonString ([string]$row.title)) +
+    ',"windowId":' + (ConvertTo-ContexaJsonString ([string]$row.windowId)) +
+    ',"foreground":' + $foregroundJson +
+    ',"foregroundProcessId":' + $foregroundProcessIdJson +
+    ',"foregroundWindowId":' + (ConvertTo-ContexaJsonString ([string]$row.foregroundWindowId)) +
+    '}'
+
+  [void]$serializedRows.Add($serializedRow)
+}
+
+$json = '[' + [string]::Join(',', $serializedRows.ToArray()) + ']'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$bytes = $utf8.GetBytes($json)
+$standardOutput = [Console]::OpenStandardOutput()
+$standardOutput.Write($bytes, 0, $bytes.Length)
+$standardOutput.Flush()

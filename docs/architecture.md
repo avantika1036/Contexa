@@ -15,14 +15,14 @@ See `docs/session-lifecycle.md` for how one real meeting maps to one session (de
    external capture key in PostgreSQL. A partial unique index prevents duplicate active sessions
    for the same stable key.
 3. Connect the client to `/ws/meeting/{meeting_id}` for an active session.
-4. Capture only after explicit user consent. Electron detects supported Windows meeting windows and streams process-loopback audio plus the microphone on separate stereo channels. The current native path is process-scoped, not yet browser-tab-specific; see the session lifecycle and audio troubleshooting docs for limitations.
+4. Capture only after explicit user consent. For Chrome meetings, Electron accepts audio only from the exact tab authorized through the Contexa extension and native-messaging bridge; Chrome process loopback is disabled. Other browser processes fail closed to microphone-only capture until they have an isolated tab integration. Native meeting applications continue to use process-scoped loopback. Meeting/tab audio and the local microphone remain on separate stereo channels.
 5. Stream audio chunks to the selected meeting's WebSocket.
 6. Stop capture and end the session through `POST /api/meetings/{meeting_id}/end`.
 7. Retrieve prior session records from `GET /api/meetings`.
 
 ## End-to-end workflow
 
-1. After the user grants consent and enables Auto Capture, Electron detects supported meeting windows. The current Windows desktop path captures process-loopback meeting audio and the physical microphone on separate stereo channels. The optional browser fallback still depends on browser sharing permissions and is not the meeting-specific extension path planned for a later phase.
+1. After the user grants consent and enables Auto Capture, Electron detects supported meeting windows. Chrome meeting audio is captured from the user-authorized tab through the extension; native meeting apps use process-loopback, and unsupported browsers do not fall back to browser-wide capture. The physical microphone remains on a separate channel.
 2. Stream captured audio to Deepgram for real-time speech-to-text. Multilingual mode uses Deepgram Nova-3 Multi (`DEEPGRAM_LANGUAGE=multi`) and optional language hints.
 3. Persist finalized transcript segments with timestamps, confidence, word timing, and available speaker IDs.
 4. At present, structured-memory extraction runs after a meeting ends through the Groq-compatible

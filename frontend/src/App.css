@@ -44,6 +44,9 @@
 .capture-indicator.active { background: #51d6a1; box-shadow: 0 0 0 3px rgba(81,214,161,.12); animation: breathe 1.8s ease-in-out infinite; }
 .sidebar-capture-card > strong { display: block; margin-top: 13px; color: #fff; font: 700 14.6px/1.45 Segoe UI, sans-serif; }
 .sidebar-capture-card > p { margin: 6px 0 13px; color: #a6b2ca; font-size: 11.8px; line-height: 1.65; }
+
+.capture-tab-audio-state { margin: 8px 0 2px; font-size: 10.5px; line-height: 1.45; color: #d6c79d; }
+.capture-tab-audio-state.is-connected { color: #9fe0bc; }
 .capture-card-footer { display: flex; align-items: center; gap: 7px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,.08); color: #9aa8c2; font-size: 10.6px; }
 .privacy-shield { color: #8ce0c0; font-size: 15px; }
 

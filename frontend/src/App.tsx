@@ -79,6 +79,9 @@ type DesktopStatus = {
   autoCaptureEnabled: boolean;
   captureActive: boolean;
   meetingTitle: string | null;
+  captureMode: 'browser_tab' | 'process_loopback' | null;
+  tabAudioStatus: 'waiting_for_authorization' | 'bridge_unavailable' | 'unsupported_browser' | 'connected' | 'authorized_waiting' | 'disconnected' | 'stopped' | null;
+  tabAudioTitle: string | null;
   lastCaptureError: string | null;
 };
 
@@ -1398,7 +1401,26 @@ function App() {
               <span className={`capture-indicator ${isMeetingCapturing || isAutoCaptureEnabled ? "active" : ""}`} />
               <span>AUTO CAPTURE</span>
             </div>
-            <strong>{isMeetingCapturing ? "Capturing meeting" : isAutoCaptureEnabled ? "Monitoring for meetings" : "Paused"}</strong>
+            <strong>
+              {isMeetingCapturing
+                ? desktopStatus?.captureMode === "browser_tab" && desktopStatus.tabAudioStatus !== "connected"
+                  ? "Meeting detected · meeting-tab audio not connected"
+                  : "Capturing meeting"
+                : isAutoCaptureEnabled ? "Monitoring for meetings" : "Paused"}
+            </strong>
+            {desktopStatus?.captureMode === "browser_tab" && (
+              <p className={`capture-tab-audio-state ${desktopStatus.tabAudioStatus === "connected" ? "is-connected" : "is-pending"}`}>
+                {desktopStatus.tabAudioStatus === "connected"
+                  ? `Meeting-tab audio connected${desktopStatus.tabAudioTitle ? ` · ${desktopStatus.tabAudioTitle}` : ""}`
+                  : desktopStatus.tabAudioStatus === "authorized_waiting"
+                    ? "Tab authorized for this Chrome and Contexa session. Future meetings in this tab connect automatically; restarting either app, closing the tab, or moving it to another Chrome window requires authorization again."
+                    : desktopStatus.tabAudioStatus === "unsupported_browser"
+                    ? "Isolated tab capture is not integrated for this browser yet. Browser-wide audio is disabled."
+                    : desktopStatus.tabAudioStatus === "bridge_unavailable"
+                      ? "Chrome tab-audio bridge unavailable. Restart Contexa Desktop, then authorize this meeting tab again."
+                      : "Meeting-tab audio is not connected. Click the Contexa extension on this meeting tab to authorize it. Authorization resets when Chrome or Contexa restarts, or when this tab closes or moves. Until connected, only your microphone is captured."}
+              </p>
+            )}
             <button
               className={`capture-toggle-button ${desktopStatus?.autoCaptureEnabled ? "toggle-enabled" : ""}`}
               type="button"
