@@ -22,6 +22,8 @@ import { WebexMeetingControlTracker } from './webex-meeting-controls.mjs';
 import { FramePacer } from './frame-pacer.mjs';
 import { SampleQueue } from './sample-queue.mjs';
 import { measurePcm16StereoChannel, isPcmChannelActive } from './audio-meter.mjs';
+import { getAudioSignalStatus } from './audio-signal-status.mjs';
+import { getFreshMeetingMicState, getMeetingMicDisplayState, isMeetingMicCaptureAllowed, isZoomDesktopCapture, normalizeMeetingMicState, shouldTrackMeetingMicState, updateMeetingMicState } from './meeting-mic-state.mjs';
 import { resolveStableMeetingWindow } from './meeting-identity.mjs';
 import { createTabAudioBridge } from './tab-audio-bridge.mjs';
 import { resolveAudioCapturePlan } from './audio-capture-policy.mjs';
@@ -81,11 +83,13 @@ const continuity = new SessionContinuity({ graceMs: SESSION_GRACE_MS });
 // Tracks observations for every detected meeting, even while one audio stream is active.
 const lifecycleRegistry = new MeetingLifecycleRegistry({ missingGraceMs: 30_000, retentionMs: 15 * 60_000 });
 const meetingHandoffTracker = new MeetingHandoffTracker({ quietMs: MEETING_HANDOFF_QUIET_MS, confirmations: 2, candidateWindowMs: 15_000 });
-const WEBEX_WINDOW_ABSENCE_GRACE_MS = Math.max(10, Number(process.env.CONTEXA_WEBEX_WINDOW_ABSENCE_SECONDS || 20)) * 1000;
+const WEBEX_WINDOW_ABSENCE_GRACE_MS = Math.max(20, Number(process.env.CONTEXA_WEBEX_WINDOW_ABSENCE_SECONDS || 60)) * 1000;
 const webexMeetingControlTracker = new WebexMeetingControlTracker({ missedPollsToEnd: 2, windowAbsenceGraceMs: WEBEX_WINDOW_ABSENCE_GRACE_MS });
 const webexUiaCacheByPid = new Map();
 const WEBEX_UIA_CACHE_MS = 12_000;
 const WEBEX_UIA_STALE_ON_ERROR_MS = 60_000;
+let lastMeetingMicProbeDiagnostic = '';
+let lastChromeMicStateDiagnostic = '';
 let finalizeTimer = null;
 let restartBlocks = [];
 let lastMeetingWindowSnapshot = '';
@@ -390,6 +394,60 @@ async function runPowerShellJson(scriptPath, args = [], timeoutMs = 5000) {
   }
 }
 
+async function refreshNativeMeetingMicState(capture) {
+  if (!capture || capture.browserTabCaptureOnly || !shouldTrackMeetingMicState(capture) || capture.stopping || capture.micMuteProbeInFlight) return;
+  const provider = String(capture.provider || '').toLowerCase();
+  const windowId = Number(capture.windowId);
+  if (!['zoom', 'teams', 'webex'].includes(provider) || !Number.isInteger(windowId) || windowId <= 0) {
+    if (capture.setMeetingMicState) capture.setMeetingMicState('unknown');
+    else updateMeetingMicState(capture, 'unknown');
+    return;
+  }
+
+  capture.micMuteProbeInFlight = true;
+  try {
+    const isWebex = provider === 'webex';
+    const snapshotPath = path.join(__dirname, isWebex ? 'webex-uia-snapshot.ps1' : 'meeting-mic-state-snapshot.ps1');
+    const args = isWebex
+      ? ['-TargetPid', String(capture.processId)]
+      : ['-TargetWindowId', String(windowId), '-TargetProcessId', String(capture.processId), '-Provider', provider];
+    const result = await runPowerShellJson(snapshotPath, args, isWebex ? 5000 : 3000);
+    const state = result?.inspected === true && (!isWebex || result.meetingControlsPresent === true)
+      ? normalizeMeetingMicState(isWebex ? result.microphoneState : result.state)
+      : 'unknown';
+    if (capture.setMeetingMicState) capture.setMeetingMicState(state);
+    else updateMeetingMicState(capture, state);
+    const probeError = result?.error ? `:probe_error=${result.error}` : '';
+    const formatCounts = (counts) => Object.entries(counts && typeof counts === 'object' ? counts : {})
+      .filter(([name]) => /^[A-Za-z0-9_.#-]{1,80}$/.test(name))
+      .slice(0, 20)
+      .map(([name, count]) => `${name}=${Number(count) || 0}`)
+      .join(',');
+    const controlTypes = formatCounts(result?.controlTypeCounts);
+    const classNames = formatCounts(result?.classNameCounts);
+    const structure = controlTypes || classNames ? `:types=${controlTypes}:classes=${classNames}` : '';
+    const muteLikeControls = isWebex ? result?.microphoneControlsFound : result?.muteLikeControls;
+    const meetingControlStatus = isWebex
+      ? `:meeting_controls=${result?.meetingControlsPresent === true ? 'present' : 'absent'}`
+      : '';
+    const diagnostic = `provider=${provider}:uia=${result?.inspected === true ? 'available' : 'unavailable'}:mic=${state}:windows=${Number(result?.windowsScanned) || 0}:controls=${Number(result?.controlsScanned) || 0}:mute_like=${Number(muteLikeControls) || 0}:legacy=${Number(result?.legacyControls) || 0}:toggle=${Number(result?.toggleControls) || 0}:text=${Number(result?.textPatternControls) || 0}:classified=${Number(result?.classifiedStates) || 0}${meetingControlStatus}${structure}${probeError}`;
+    if (diagnostic !== lastMeetingMicProbeDiagnostic) {
+      lastMeetingMicProbeDiagnostic = diagnostic;
+      console.info(`[Meeting microphone mute] ${diagnostic}; microphone audio is forwarded only for a fresh verified unmuted state.`);
+    }
+  } catch (error) {
+    if (capture.setMeetingMicState) capture.setMeetingMicState('unknown');
+    else updateMeetingMicState(capture, 'unknown');
+    const diagnostic = `provider=${provider}:uia=unavailable`;
+    if (diagnostic !== lastMeetingMicProbeDiagnostic) {
+      lastMeetingMicProbeDiagnostic = diagnostic;
+      console.warn(`[Meeting microphone mute] UI Automation could not verify the mute control; microphone forwarding is blocked: ${error?.message || error}`);
+    }
+  } finally {
+    capture.micMuteProbeInFlight = false;
+  }
+}
+
 async function getDesktopWindowSnapshot() {
   // Ordinary window enumeration must never depend on Webex UI Automation. If the
   // Webex COM/UIA probe fails, Google Meet/Zoom/Teams/browser detection still gets
@@ -525,6 +583,7 @@ async function getDesktopWindowSnapshot() {
   for (const event of webexMeetingControlTracker.consumeEvents()) {
     console.info(`[Webex desktop] no verified Webex host window for ${Math.round(event.missingForMs / 1000)}s; ending call identity webex:window:${event.pid}:${event.canonicalWindowId}${event.callEpoch > 1 ? `-call${event.callEpoch}` : ''}. A subsequent call in this process will receive a new epoch.`);
   }
+
   return tracked;
 }
 
@@ -766,12 +825,37 @@ async function startCaptureForWindow(windowInfo) {
 
   const scheduleMicrophoneRecovery = () => {
     if (micRecoveryCancelled || !microphoneCaptureReady || micRecoveryInFlight
-      || micRecoveryTimer || !currentCapture || currentCapture.stopping) return;
+      || micRecoveryTimer || !currentCapture || currentCapture.stopping
+      || !isMeetingMicCaptureAllowed(currentCapture)) return;
     const delayMs = microphoneRetryDelayMs(micRecoveryAttempt);
     micRecoveryTimer = setTimeout(() => {
       micRecoveryTimer = null;
       void recoverMicrophoneInput();
     }, delayMs);
+  };
+
+  const applyMeetingMicState = (value) => {
+    const capture = currentCapture?.meetingId === meeting?.id ? currentCapture : null;
+    if (isZoomDesktopCapture(capture)) return 'not_tracked';
+    const state = updateMeetingMicState(capture, value);
+    if (state === 'unmuted') {
+      if (!micAvailable && microphoneCaptureReady) {
+        micStatus = 'reconnecting';
+        publishMicrophoneStatus();
+        scheduleMicrophoneRecovery();
+      }
+      return state;
+    }
+
+    clearTimeout(micRecoveryTimer);
+    micRecoveryTimer = null;
+    const nextMicStatus = state === 'muted' ? 'muted' : 'mute_state_unverified';
+    const statusChanged = micAvailable || micReading || micStatus !== nextMicStatus;
+    if (micReading) closeCurrentMicReader();
+    micAvailable = false;
+    micStatus = nextMicStatus;
+    if (statusChanged) publishMicrophoneStatus();
+    return state;
   };
 
   const handleMicError = (error) => {
@@ -815,7 +899,9 @@ async function startCaptureForWindow(windowInfo) {
   };
 
   const handleMicChunk = (chunk) => {
-    if (micReading) micQueue.push(monoPcmBufferToSamples(chunk));
+    if (micReading && isMeetingMicCaptureAllowed(currentCapture)) {
+      micQueue.push(monoPcmBufferToSamples(chunk));
+    }
   };
 
   const openMicrophoneInput = async ({ firstBufferTimeoutMs = 4000, selectedDevice = null } = {}) => {
@@ -891,7 +977,8 @@ async function startCaptureForWindow(windowInfo) {
 
   const recoverMicrophoneInput = async () => {
     if (micRecoveryInFlight || micRecoveryCancelled || !microphoneCaptureReady
-      || !currentCapture || currentCapture.stopping || micAvailable) return;
+      || !currentCapture || currentCapture.stopping || micAvailable
+      || !isMeetingMicCaptureAllowed(currentCapture)) return;
     micRecoveryInFlight = true;
     micRecoveryAttempt += 1;
     const attempt = micRecoveryAttempt;
@@ -905,6 +992,7 @@ async function startCaptureForWindow(windowInfo) {
         requiredConsecutive: 2,
         intervalMs: 350,
       });
+      if (!isMeetingMicCaptureAllowed(currentCapture)) return;
       if (!settledDevice) throw new Error('Windows has not exposed a stable default microphone input yet.');
       console.info(`Windows microphone endpoint settled after hot-plug: ${settledDevice.name}.`);
       const selected = await openMicrophoneInput({ firstBufferTimeoutMs: 3000, selectedDevice: settledDevice });
@@ -912,6 +1000,13 @@ async function startCaptureForWindow(windowInfo) {
         closeCurrentMicReader();
         micAvailable = false;
         micStatus = 'unavailable';
+        return;
+      }
+      if (!isMeetingMicCaptureAllowed(currentCapture)) {
+        closeCurrentMicReader();
+        micAvailable = false;
+        micStatus = currentCapture.meetingAppMuteState === 'muted' ? 'muted' : 'mute_state_unverified';
+        publishMicrophoneStatus();
         return;
       }
       micRecoveryAttempt = 0;
@@ -922,6 +1017,13 @@ async function startCaptureForWindow(windowInfo) {
 Transcription continues in the current meeting session.` });
       publishMicrophoneStatus();
     } catch (error) {
+      if (currentCapture && !isMeetingMicCaptureAllowed(currentCapture)) {
+        if (micReading) closeCurrentMicReader();
+        micAvailable = false;
+        micStatus = currentCapture.meetingAppMuteState === 'muted' ? 'muted' : 'mute_state_unverified';
+        publishMicrophoneStatus();
+        return;
+      }
       if (micReading) closeCurrentMicReader();
       micAvailable = false;
       micStatus = 'reconnecting';
@@ -930,7 +1032,8 @@ Transcription continues in the current meeting session.` });
       publishMicrophoneStatus();
     } finally {
       micRecoveryInFlight = false;
-      if (!micAvailable && currentCapture && !currentCapture.stopping) scheduleMicrophoneRecovery();
+      if (!micAvailable && currentCapture && !currentCapture.stopping
+        && isMeetingMicCaptureAllowed(currentCapture)) scheduleMicrophoneRecovery();
     }
   };
 
@@ -1025,11 +1128,11 @@ Transcription continues in the current meeting session.` });
     // Wait for real mic buffers, not merely for the device object to be created.
     // A capture session must never silently run without the user's voice channel.
     const deadline = Date.now() + 4000;
-    while (Date.now() < deadline && micQueue.totalSamples < FRAME_SAMPLES && !micFailure) {
+    while (Date.now() < deadline && !micAvailable && !micFailure) {
       await sleep(100);
     }
     if (micFailure) throw new Error(`Could not open/read the microphone: ${micFailure.message || micFailure}. Check Windows microphone privacy settings and input devices.`);
-    if (micQueue.totalSamples < FRAME_SAMPLES) {
+    if (!micAvailable) {
       throw new Error('The microphone opened but produced no audio buffers within 4 seconds. Check Windows Settings > Privacy & security > Microphone, your selected input device, and whether another app has exclusive control.');
     }
     if (socket.readyState !== WebSocket.OPEN) throw new Error('The transcription WebSocket closed before capture started.');
@@ -1048,6 +1151,12 @@ Transcription continues in the current meeting session.` });
     const SILENCE_TAIL_FRAMES = 7;
     let framesSinceAudible = Infinity;
     const emitFrame = () => {
+      if (!isMeetingMicCaptureAllowed(currentCapture)) {
+        micQueue.clear();
+        if (micReading && currentCapture?.meetingAppMuteState === 'unmuted') {
+          currentCapture.setMeetingMicState?.('unknown');
+        }
+      }
       const frame = createStereoFrame(appQueue, micQueue);
       const appLevel = measurePcm16StereoChannel(frame, 0);
       const micLevel = measurePcm16StereoChannel(frame, 1);
@@ -1066,7 +1175,7 @@ Transcription continues in the current meeting session.` });
       const meterNow = Date.now();
       if (meterNow - lastAudioMeterLogAt >= 2000) {
         lastAudioMeterLogAt = meterNow;
-        console.info(`[${title}] Audio input meter (no audio content logged): mic_rms=${micLevel.rms} mic_peak=${micLevel.peak} mic_max_rms=${audioStats.maxMicRms} mic_max_peak=${audioStats.maxMicPeak} mic_gate_active=${micActive} app_rms=${appLevel.rms} app_peak=${appLevel.peak} app_gate_active=${appActive} mic_backlog_ms=${Math.round((micQueue.totalSamples / PCM_RATE) * 1000)}`);
+        console.info(`[${title}] Audio input meter (no audio content logged): mic_state=${currentCapture?.meetingAppMuteState || 'unknown'} mic_status=${micStatus} mic_rms=${micLevel.rms} mic_peak=${micLevel.peak} mic_max_rms=${audioStats.maxMicRms} mic_max_peak=${audioStats.maxMicPeak} mic_gate_active=${micActive} app_rms=${appLevel.rms} app_peak=${appLevel.peak} app_gate_active=${appActive} mic_backlog_ms=${Math.round((micQueue.totalSamples / PCM_RATE) * 1000)}`);
       }
       const activityAt = Date.now();
       if (appActive) audioStats.lastMeetingAudioAt = activityAt;
@@ -1130,6 +1239,9 @@ Transcription continues in the current meeting session.` });
         ? chromeTabCaptureOnly ? (tabAudioBridge ? 'waiting_for_authorization' : 'bridge_unavailable') : 'unsupported_browser'
         : null,
       tabAudioSource: null,
+      meetingAppMuteState: isZoomDesktopCapture({ provider: windowInfo.provider, browserTabCaptureOnly }) ? 'not_tracked' : 'unknown',
+      meetingAppMuteStateUpdatedAt: 0,
+      setMeetingMicState: applyMeetingMicState,
       micReader,
       stopMicReader,
       mixerTimer,
@@ -1139,6 +1251,16 @@ Transcription continues in the current meeting session.` });
       microphoneDevice: micDevice?.name || null,
       stopping: false,
     };
+    if (!isZoomDesktopCapture(currentCapture)) applyMeetingMicState('unknown');
+    if (!browserTabCaptureOnly && !isZoomDesktopCapture(currentCapture)) {
+      currentCapture.micMuteMonitorTimer = setInterval(() => {
+        void refreshNativeMeetingMicState(currentCapture);
+      }, 500);
+      void refreshNativeMeetingMicState(currentCapture);
+    } else {
+      lastMeetingMicProbeDiagnostic = '';
+      lastChromeMicStateDiagnostic = '';
+    }
     // Tell every authorized extension tab that a desktop meeting is active. This also
     // prevents link adoption from navigating the persistent tab during native meetings.
     tabAudioBridge?.setMeetingState({ active: true });
@@ -1146,16 +1268,25 @@ Transcription continues in the current meeting session.` });
     // The bridge only opens its audio gate after matching this active meeting session.
     if (chromeTabCaptureOnly) tabAudioBridge?.attachCurrentMeeting();
     microphoneCaptureReady = true;
+    if (!micAvailable && isMeetingMicCaptureAllowed(currentCapture)) {
+      micStatus = 'reconnecting';
+      scheduleMicrophoneRecovery();
+    }
     lastCaptureError = '';
-    console.info(`Automatic meeting capture started: ${title} (PID ${windowInfo.pid}); stereo channel 0=${browserTabCaptureOnly ? (chromeTabCaptureOnly ? 'authorized Chrome meeting-tab audio' : 'isolated browser tab audio (not yet connected)') : 'meeting-process audio'}, channel 1=local microphone; raw audio is not stored.`);
+    const microphoneMode = isZoomDesktopCapture(currentCapture)
+      ? 'local microphone (Zoom Desktop mute state not tracked; captured for the active Contexa session)'
+      : 'local microphone (forwarded only while the meeting mute state is verified unmuted)';
+    console.info(`Automatic meeting capture started: ${title} (PID ${windowInfo.pid}); stereo channel 0=${browserTabCaptureOnly ? (chromeTabCaptureOnly ? 'authorized Chrome meeting-tab audio' : 'isolated browser tab audio (not yet connected)') : 'meeting-process audio'}, channel 1=${microphoneMode}; raw audio is not stored.`);
     const chromeTabAudioConnected = chromeTabCaptureOnly && currentCapture?.tabAudioStatus === 'connected';
-    const captureNotice = browserTabCaptureOnly
-      ? chromeTabCaptureOnly
-        ? chromeTabAudioConnected
-          ? `${title}\nMeeting-tab audio is connected. Authorization lasts while Chrome and Contexa remain open; restarting either app, closing the tab, or moving it to another Chrome window requires authorization again.`
-          : `${title}\nMeeting-tab audio is not connected. Click the Contexa extension on this meeting tab to authorize it. Authorization resets when Chrome or Contexa restarts, or when this tab closes or moves. Until connected, only your microphone is captured; browser-wide audio is never captured.`
-        : `${title}\nThis browser does not have a Contexa tab-capture extension yet. Browser-wide audio is disabled; only your microphone is captured.`
-      : `${title}\nMeeting-process audio and your microphone are transcribed on separate channels. Raw audio is not stored.`;
+    const captureNotice = isZoomDesktopCapture(currentCapture)
+      ? `${title}\nZoom Desktop mute state is not tracked. Contexa captures your local microphone for the full duration of this meeting session, including when Zoom shows you as muted. Pause or end Contexa capture to stop microphone collection.`
+      : browserTabCaptureOnly
+        ? chromeTabCaptureOnly
+          ? chromeTabAudioConnected
+            ? `${title}\nMeeting-tab audio is connected. Authorization lasts while Chrome and Contexa remain open; restarting either app, closing the tab, or moving it to another Chrome window requires authorization again.`
+            : `${title}\nMeeting-tab audio is not connected. Click the Contexa extension on this meeting tab to authorize it. Authorization resets when Chrome or Contexa restarts, or when this tab closes or moves. Until connected, only your microphone is captured; browser-wide audio is never captured.`
+          : `${title}\nThis browser does not have a Contexa tab-capture extension yet. Browser-wide audio is disabled; only your microphone is captured.`
+        : `${title}\nMeeting-process audio and your microphone are transcribed on separate channels. Raw audio is not stored.`;
     tray?.displayBalloon?.({
       title: chromeTabCaptureOnly && !chromeTabAudioConnected ? 'Chrome meeting detected' : 'Contexa is capturing a meeting',
       content: captureNotice,
@@ -1164,6 +1295,7 @@ Transcription continues in the current meeting session.` });
   } catch (error) {
     console.error('Could not start automatic meeting capture:', error);
     clearInterval(mixerTimer);
+    clearInterval(currentCapture?.micMuteMonitorTimer);
     stopMicReader();
     try { loopbackCapture?.stop(); } catch { /* best-effort cleanup */ }
     try { socket?.close(); } catch { /* best-effort cleanup */ }
@@ -1193,6 +1325,7 @@ async function stopCapture(reason = 'Meeting window disappeared', { endNow = fal
   tabAudioBridge?.setMeetingState({ active: false, allowNextMeeting });
   currentCapture = null;
   clearInterval(capture.mixerTimer);
+  clearInterval(capture.micMuteMonitorTimer);
   try { capture.stopMicReader?.(); } catch (error) { console.warn('Microphone shutdown warning:', error); }
   try { capture.loopbackCapture?.stop(); } catch (error) { console.warn('Loopback shutdown warning:', error); }
 
@@ -1500,6 +1633,13 @@ function getDesktopStatus() {
     captureMode: currentCapture?.browserTabCaptureOnly ? 'browser_tab' : currentCapture ? 'process_loopback' : null,
     tabAudioStatus: currentCapture?.tabAudioStatus ?? null,
     tabAudioTitle: currentCapture?.tabAudioSource?.title ?? null,
+    meetingAudioSignal: currentCapture
+      ? getAudioSignalStatus(currentCapture.audioStats?.lastMeetingAudioAt)
+      : 'not_detected',
+    microphoneSignal: currentCapture && isMeetingMicCaptureAllowed(currentCapture)
+      ? getAudioSignalStatus(currentCapture.audioStats?.lastMicAudibleAt)
+      : 'not_detected',
+    meetingAppMuteState: getMeetingMicDisplayState(currentCapture),
     microphoneAvailable: currentCapture ? Boolean(currentCapture.microphoneAvailable) : false,
     microphoneStatus: currentCapture?.microphoneStatus ?? 'unavailable',
     microphoneDevice: currentCapture?.microphoneDevice ?? null,
@@ -1524,20 +1664,20 @@ async function enableAutoCapture() {
     };
   }
 
-  if (settings.consentVersion !== 1) {
+  if (![1, 2].includes(Number(settings.consentVersion))) {
     const result = await dialog.showMessageBox({
       type: 'warning',
       buttons: ['Enable Auto Capture', 'Cancel'],
       defaultId: 0,
       cancelId: 1,
       title: 'Enable Contexa Auto Capture',
-      message: 'Contexa detects supported meetings and keeps meeting audio and your microphone on separate audio channels. For Chrome meetings, the Contexa extension captures only the meeting tab after you click its toolbar action.',
-      detail: 'Raw audio is streamed for transcription and is not stored by Contexa. Microphone audio may include nearby room sounds while a recognized meeting is open. Chrome tab audio is captured only after you explicitly invoke the Contexa extension on that meeting tab; browser-wide Chrome process audio is not captured. Authorization lasts for the current Chrome and Contexa session. Restarting either app, closing the authorized tab, or moving it to another Chrome window requires authorization again. Later supported meeting invitations can reuse the authorized tab while both apps remain open. Native meeting applications continue to use their application audio source. Please notify participants and obtain required permissions. You can pause or quit capture at any time.',
+      message: 'Contexa keeps meeting audio and your microphone on separate channels. For supported providers, it forwards microphone audio only while the meeting app is verified unmuted. Zoom Workplace Desktop is an exception: its mute state is not tracked, so your microphone remains captured throughout the active Contexa meeting session, even when Zoom shows you as muted.',
+      detail: 'Raw audio is streamed for transcription and is not stored by Contexa. When mute detection is supported, microphone audio is blocked whenever the meeting mute control is active or its state cannot be verified. Exception: Zoom Workplace Desktop does not expose a reliable mute state through the current Contexa integration, so its local microphone channel remains active for the full Contexa meeting session, even while Zoom reports you as muted. Your local microphone can therefore pick up your voice and nearby room sounds during a Zoom Desktop meeting. Zoom Web continues to use browser-tab mute detection. For Chrome meetings, the extension checks visible button labels on supported meeting pages and captures only the authorized meeting tab; browser-wide Chrome process audio is not captured. Authorization lasts for the current Chrome and Contexa session. Restarting either app, closing the authorized tab, or moving it to another Chrome window requires authorization again. Teams and Webex desktop retain their existing mute-state detection. Please notify participants and obtain required permissions. You can pause or quit capture at any time.',
     });
     if (result.response !== 0) {
       return { ok: false, message: 'Auto Capture was not enabled.', status: getDesktopStatus() };
     }
-    settings.consentVersion = 1;
+    settings.consentVersion = 2;
   }
 
   const ready = await ensureLocalServices();
@@ -1606,13 +1746,22 @@ ipcMain.handle('contexa:end-auto-captured-meeting', (_event, meetingId) => endAu
 
 function updateTrayMenu() {
   if (!tray) return;
+  const microphoneHint = currentCapture
+    ? isZoomDesktopCapture(currentCapture)
+      ? currentCapture.microphoneStatus === 'available' ? ' (Zoom Desktop mute not tracked; local mic on)' : ' (Zoom Desktop mute not tracked)'
+      : getFreshMeetingMicState(currentCapture) === 'muted'
+        ? ' (microphone muted)'
+        : getFreshMeetingMicState(currentCapture) === 'unknown'
+          ? ' (microphone forwarding blocked until mute state is verified)'
+          : currentCapture.microphoneStatus === 'available' ? '' : ' (microphone reconnecting)'
+    : '';
   const browserAudioHint = currentCapture?.browserTabCaptureOnly
     ? currentCapture.chromeTabCaptureOnly
       ? currentCapture.tabAudioStatus === 'connected' ? ' (tab audio connected)' : currentCapture.tabAudioStatus === 'authorized_waiting' ? ' (Chrome tab authorized for this session; waiting for meeting)' : ' (authorize Chrome tab for this session)'
       : ' (isolated tab audio not yet supported for this browser)'
     : '';
   tray.setToolTip(currentCapture
-    ? `Contexa — Recording: ${currentCapture.title}${browserAudioHint}${currentCapture.microphoneStatus === 'available' ? '' : ' (microphone reconnecting)'}`
+    ? `Contexa — Recording: ${currentCapture.title}${browserAudioHint}${microphoneHint}`
     : settings.autoCaptureEnabled ? 'Contexa — Watching for meetings' : 'Contexa — Auto Capture paused');
   const menu = Menu.buildFromTemplate([
     { label: currentCapture ? `Capturing: ${currentCapture.title}` : settings.autoCaptureEnabled ? 'Auto Capture is enabled' : 'Auto Capture is paused', enabled: false },
@@ -1701,7 +1850,7 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     await loadSettings();
-    if (!settings.firstRunPromptSeen && settings.consentVersion !== 1) {
+    if (!settings.firstRunPromptSeen && ![1, 2].includes(Number(settings.consentVersion))) {
       const result = await dialog.showMessageBox({
         type: 'warning',
         buttons: ['Enable Auto Capture', 'Not now'],
@@ -1709,11 +1858,11 @@ if (!app.requestSingleInstanceLock()) {
         cancelId: 1,
         title: 'Set up Contexa Desktop',
         message: 'Enable hands-free meeting capture?',
-        detail: 'When enabled, Contexa watches for supported meeting windows. For Chrome, click the Contexa extension on a detected meeting tab to authorize it. That authorization lasts only while Chrome and Contexa remain open; restarting either app, closing the tab, or moving it to another Chrome window requires authorization again. Later supported meetings can reuse the authorized tab while both apps remain open. Contexa forwards audio only from the matching authorized tab and never captures all Chrome-process audio. Native meeting applications continue to use their application audio source. Your microphone remains on a separate channel. Raw audio is streamed for transcription and is not stored. You remain responsible for participant notice and consent. You can revoke tab authorization by clicking the extension again, or enable/pause automatic capture from the main window or system tray.',
+        detail: 'When enabled, Contexa watches for supported meeting windows. For supported providers, it forwards your microphone audio only while the meeting mute control is verified unmuted; muted or unknown states block that channel. Exception: Zoom Workplace Desktop mute state is not tracked, so your local microphone is captured for the duration of that Contexa meeting session, including while Zoom shows you as muted. For Chrome, click the Contexa extension on a detected meeting tab to authorize it. That authorization lasts only while Chrome and Contexa remain open; restarting either app, closing the tab, or moving it to another Chrome window requires authorization again. Later supported meetings can reuse the authorized tab while both apps remain open. Contexa forwards audio only from the matching authorized tab and never captures all Chrome-process audio. Raw audio is streamed for transcription and is not stored. You remain responsible for participant notice and consent. You can revoke tab authorization by clicking the extension again, or enable/pause automatic capture from the main window or system tray.',
       });
       settings.firstRunPromptSeen = true;
       if (result.response === 0) {
-        settings.consentVersion = 1;
+        settings.consentVersion = 2;
         settings.autoCapturePausedByUser = false;
       } else {
         settings.autoCapturePausedByUser = true;
@@ -1735,15 +1884,30 @@ if (!app.requestSingleInstanceLock()) {
             if (event.status === 'connected') currentCapture.tabAudioStatus = 'connected';
             else if (event.status === 'paused' || event.status === 'authorized' || event.status === 'authorized_waiting' || event.status === 'unsupported_navigation' || event.status === 'tab_moved') currentCapture.tabAudioStatus = 'authorized_waiting';
             else if (event.status === 'revoked' || event.status === 'disconnected') currentCapture.tabAudioStatus = 'waiting_for_authorization';
+            else if (event.status === 'meeting_mic_state') {
+              currentCapture.setMeetingMicState?.(event.state);
+              if (event.stateChanged === true && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+                mainWindow.webContents.send('contexa:meeting-mic-state', getMeetingMicDisplayState(currentCapture));
+              }
+              const diagnostic = `provider=${event.provider || currentCapture.provider}:state=${event.state}:controls=${Number(event.controlsScanned) || 0}:mute_like=${Number(event.muteLikeControls) || 0}:classified=${Number(event.classifiedStates) || 0}`;
+              if (diagnostic !== lastChromeMicStateDiagnostic) {
+                lastChromeMicStateDiagnostic = diagnostic;
+                console.info(`[Chrome meeting microphone mute] ${diagnostic}; microphone audio is forwarded only when the visible meeting control is verified unmuted.`);
+              }
+            }
+            if (event.status === 'connected' || event.status === 'paused' || event.status === 'revoked'
+              || event.status === 'disconnected' || event.status === 'unsupported_navigation' || event.status === 'tab_moved') {
+              currentCapture.setMeetingMicState?.('unknown');
+            }
           }
           if (event.status === 'connected') {
             console.info(`[Chrome tab audio] authorized tab source attached to meeting ${event.meetingId}.`);
           } else if (event.status === 'disconnected') {
             console.warn(`[Chrome tab audio] tab audio authorization disconnected for meeting ${event.meetingId}; browser process loopback remains disabled.`);
-          } else {
+          } else if (event.status !== 'meeting_mic_state') {
             console.info(`[Chrome tab audio] source ${event.status} for meeting ${event.meetingId || 'none'}.`);
           }
-          updateTrayMenu();
+          if (event.status !== 'meeting_mic_state') updateTrayMenu();
         },
       });
       console.info(`[Chrome tab audio] Local native-messaging relay ready on 127.0.0.1:${tabAudioBridge.port}.`);

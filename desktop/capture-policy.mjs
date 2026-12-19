@@ -281,7 +281,7 @@ export function selectStartCandidate(matches, blocks, now, keyOf, registrySnapsh
  * restarts until the user explicitly pauses it. Without recorded consent it is never on.
  */
 export function resolveAutoCapture(settings) {
-  if (settings.consentVersion !== 1) return false;
+  if (![1, 2].includes(Number(settings?.consentVersion))) return false;
   return settings.autoCapturePausedByUser !== true;
 }
 

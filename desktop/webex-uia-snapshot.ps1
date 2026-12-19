@@ -19,6 +19,8 @@ $result = [ordered]@{
   accessoriesHelper = $false
   inspected = $false
   meetingControlsPresent = $false
+  microphoneControlsFound = 0
+  microphoneState = 'unknown'
   error = $null
   elapsedMs = 0
 }
@@ -78,11 +80,18 @@ try {
 
   # The Webex window was successfully inspected. No matching meeting controls now
   # represents an idle/left window and is debounced by WebexMeetingControlTracker.
-  # Search all known control names in a single UIA traversal. The previous version
-  # performed up to four independent Descendants scans, which made probes take
-  # ~9-10 seconds and occasionally hit Electron's child-process timeout.
+  # Search meeting and microphone control names in one UIA traversal.
   $result.inspected = $true
-  $controlNames = @('End meeting', 'Leave meeting', 'End call', 'Leave call')
+  $meetingControlNames = @('End meeting', 'Leave meeting', 'End call', 'Leave call')
+  $microphoneControlNames = @(
+    'Mute', 'Unmute',
+    'Mute microphone', 'Unmute microphone',
+    'Mute my microphone', 'Unmute my microphone',
+    'Mute audio', 'Unmute audio',
+    'You are muted', 'You are unmuted',
+    'Currently muted', 'Currently unmuted'
+  )
+  $controlNames = @($meetingControlNames) + @($microphoneControlNames)
   $nameConditions = @(
     foreach ($controlName in $controlNames) {
       New-Object -TypeName System.Windows.Automation.PropertyCondition -ArgumentList @(
@@ -92,21 +101,39 @@ try {
     }
   )
   $combinedNameCondition = New-Object -TypeName System.Windows.Automation.OrCondition -ArgumentList (,$nameConditions)
+  $microphoneStates = New-Object 'System.Collections.Generic.HashSet[string]'
   foreach ($hostWindow in $hostWindows) {
     try {
-      $control = $hostWindow.FindFirst(
+      $controls = $hostWindow.FindAll(
         [System.Windows.Automation.TreeScope]::Descendants,
         $combinedNameCondition
       )
-      if ($null -ne $control) {
-        $result.meetingControlsPresent = $true
-        break
+      foreach ($control in $controls) {
+        $controlName = ([string]$control.Current.Name).Trim().ToLowerInvariant() -replace '\s+', ' '
+        if ($meetingControlNames -contains $controlName) {
+          $result.meetingControlsPresent = $true
+        }
+        if ($microphoneControlNames -contains $controlName) {
+          $result.microphoneControlsFound += 1
+          if ($controlName -match '\bcurrently muted\b|^you are muted$') {
+            [void]$microphoneStates.Add('muted')
+          } elseif ($controlName -match '\bcurrently unmuted\b|^you are unmuted$') {
+            [void]$microphoneStates.Add('unmuted')
+          } elseif ($controlName -match '^unmute(?:\s+(?:my|your|the))?(?:\s+(?:audio|microphone|mic))?$') {
+            [void]$microphoneStates.Add('muted')
+          } elseif ($controlName -match '^mute(?:\s+(?:my|your|the))?(?:\s+(?:audio|microphone|mic))?$') {
+            [void]$microphoneStates.Add('unmuted')
+          }
+        }
       }
     } catch {
       # Treat a failed accessibility tree query as unknown, not as an absence scan.
       $result.inspected = $false
       $result.error = $_.Exception.GetType().Name
     }
+  }
+  if ($microphoneStates.Count -eq 1) {
+    $result.microphoneState = [string](@($microphoneStates)[0])
   }
 } catch {
   $result.inspected = $false

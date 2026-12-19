@@ -5,6 +5,7 @@ import path from 'node:path';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { encodeJsonFrame, JsonFrameDecoder } from './native-host/protocol.mjs';
 import { isBrowserProcess, normalizeProcessName } from './providers/shared.mjs';
+import { updateMeetingMicState } from './meeting-mic-state.mjs';
 
 export const TAB_AUDIO_SAMPLE_RATE = 48_000;
 export const TAB_AUDIO_PROTOCOL_VERSION = 1;
@@ -33,13 +34,28 @@ export function providerForMeetingTabUrl(value) {
 function normalizedMeetingTitle(value) {
   return String(value || '')
     .replace(/\u200b|\u200c|\u200d|\ufeff/g, '')
+    .replace(/^auto\s*[·|–—-]\s*/i, '')
     .replace(/^\(\d+\)\s*/, '')
     .replace(/\s*[-–—|]\s*(?:Google Chrome|Microsoft Edge|Mozilla Firefox|Brave|Chromium|Opera)\s*$/i, '')
+    .replace(/\s+and\s+\d+\s+more\s+pages\s*[-–—|]\s*[^|]+$/i, '')
+    .replace(/\s*[-–—|]\s*(?:Microsoft Teams|Cisco Webex(?: Meetings)?|Webex(?: Meetings)?|Zoom(?: Workplace)?)\s*$/i, '')
     .normalize('NFKC')
     .toLocaleLowerCase('en-US')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
     .replace(/\s+/g, ' ');
+}
+
+function googleMeetCodeFromUrl(value) {
+  let parsed;
+  try { parsed = new URL(String(value || '')); } catch { return null; }
+  return parsed.pathname.match(/^\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:\/|$)/i)?.[1]?.toLowerCase() || null;
+}
+
+function googleMeetCodeFromCapture(capture) {
+  const identityCode = String(capture?.sessionKey || '').match(/^meet:([a-z]{3}-[a-z]{4}-[a-z]{3})$/i)?.[1];
+  const titleCode = String(capture?.title || '').match(/\b([a-z]{3}-[a-z]{4}-[a-z]{3})\b/i)?.[1];
+  return (identityCode || titleCode || '').toLowerCase() || null;
 }
 
 /** The one-time authorization must initially match the currently detected meeting. */
@@ -55,17 +71,31 @@ export function validateTabCaptureRequest({ capture, payload, browserPid }) {
   if (!urlProvider || urlProvider !== String(capture.provider || '').toLowerCase()) {
     return { ok: false, code: 'provider_mismatch', message: 'The selected tab does not match the meeting provider Contexa detected.' };
   }
-  const tabTitle = normalizedMeetingTitle(payload?.title);
-  const detectedTitle = normalizedMeetingTitle(capture.title);
-  if (!tabTitle || !detectedTitle || tabTitle !== detectedTitle) {
-    return { ok: false, code: 'tab_title_mismatch', message: 'The selected tab title does not match the meeting window Contexa detected. Switch to the detected meeting tab and try again.' };
-  }
   if (!Number.isInteger(Number(payload?.tabId)) || Number(payload.tabId) < 0
     || !Number.isInteger(Number(payload?.browserWindowId)) || Number(payload.browserWindowId) < 0) {
     return { ok: false, code: 'invalid_tab_metadata', message: 'Chrome did not provide a valid tab and window identity.' };
   }
   if (!Number.isInteger(Number(capture.windowId)) || Number(capture.windowId) <= 0) {
     return { ok: false, code: 'invalid_native_window', message: 'Contexa could not bind the selected tab to a stable Chrome window.' };
+  }
+  const tabTitle = normalizedMeetingTitle(payload?.title);
+  const detectedTitle = normalizedMeetingTitle(capture.title);
+  if (urlProvider === 'google_meet') {
+    const tabCode = googleMeetCodeFromUrl(payload?.url);
+    const detectedCode = googleMeetCodeFromCapture(capture);
+    if (tabCode && detectedCode && tabCode !== detectedCode) {
+      return { ok: false, code: 'meeting_identity_mismatch', message: 'The selected Google Meet call code does not match the meeting Contexa detected.' };
+    }
+    if (!tabCode || !detectedCode) {
+      if (!tabTitle || !detectedTitle || tabTitle !== detectedTitle) {
+        return { ok: false, code: 'tab_title_mismatch', message: 'Contexa could not verify this Google Meet tab by call code or matching title. Switch to the detected meeting tab and try again.' };
+      }
+    }
+  } else if (urlProvider === 'teams' && payload?.active === true) {
+    // The toolbar click authorizes this exact active Teams tab; Teams can change
+    // the tab title and route after the meeting has started.
+  } else if (!tabTitle || !detectedTitle || tabTitle !== detectedTitle) {
+    return { ok: false, code: 'tab_title_mismatch', message: 'The selected tab title does not match the meeting window Contexa detected. Switch to the detected meeting tab and try again.' };
   }
   return { ok: true, provider: urlProvider };
 }
@@ -122,6 +152,7 @@ export async function createTabAudioBridge({ getCapture, onStatus = () => {}, da
     if (captureId && capture?.tabAudioSource?.captureId === captureId) {
       capture.tabAudioSource = null;
       capture.tabAudioStatus = client.authorization ? 'authorized_waiting' : 'disconnected';
+      updateMeetingMicState(capture, 'unknown');
       onStatus({ status: reason, meetingId: client.meetingId, authorizationId: client.authorization?.authorizationId || null });
     }
     if (captureId) send(client.socket, { type: 'capture.pause', captureId, reason, allowNextMeeting: Boolean(allowNextMeeting) });
@@ -149,6 +180,7 @@ export async function createTabAudioBridge({ getCapture, onStatus = () => {}, da
       connectedAt: Date.now(),
       authorizationId: client.authorization.authorizationId,
     };
+    updateMeetingMicState(capture, 'unknown', 0);
     capture.tabAudioStatus = 'connected';
     send(client.socket, { type: 'capture.attach', captureId, meetingId: capture.meetingId, provider: capture.provider });
     onStatus({ status: 'connected', meetingId: capture.meetingId, provider: capture.provider, authorizationId: client.authorization.authorizationId });
@@ -275,6 +307,40 @@ export async function createTabAudioBridge({ getCapture, onStatus = () => {}, da
             continue;
           }
           capture.appQueue?.push(pcmBufferToSamples(pcm));
+          continue;
+        }
+
+        if (payload.type === 'meeting.mic_state') {
+          const capture = getCapture();
+          if (!client.authorization || !client.captureId || payload.captureId !== client.captureId
+            || Number(payload.tabId) !== client.authorization.tabId
+            || payload.provider !== client.authorization.provider
+            || !capture || capture.stopping || capture.meetingId !== client.meetingId
+            || capture.tabAudioSource?.captureId !== client.captureId) continue;
+          const state = ['muted', 'unmuted', 'unknown'].includes(payload.state) ? payload.state : 'unknown';
+          const previousState = capture.meetingAppMuteState;
+          const diagnostics = {
+            controlsScanned: Number.isSafeInteger(payload.controlsScanned) ? Math.max(0, Math.min(10_000, payload.controlsScanned)) : 0,
+            muteLikeControls: Number.isSafeInteger(payload.muteLikeControls) ? Math.max(0, Math.min(10_000, payload.muteLikeControls)) : 0,
+            classifiedStates: Number.isSafeInteger(payload.classifiedStates) ? Math.max(0, Math.min(10_000, payload.classifiedStates)) : 0,
+          };
+          const previousDiagnostics = capture.meetingMicDiagnostics;
+          const diagnosticsChanged = !previousDiagnostics
+            || diagnostics.controlsScanned !== previousDiagnostics.controlsScanned
+            || diagnostics.muteLikeControls !== previousDiagnostics.muteLikeControls
+            || diagnostics.classifiedStates !== previousDiagnostics.classifiedStates;
+          updateMeetingMicState(capture, state);
+          capture.meetingMicDiagnostics = diagnostics;
+          if (state !== previousState || diagnosticsChanged) {
+            onStatus({
+              status: 'meeting_mic_state',
+              meetingId: capture.meetingId,
+              provider: capture.provider,
+              state,
+              stateChanged: state !== previousState,
+              ...diagnostics,
+            });
+          }
           continue;
         }
 

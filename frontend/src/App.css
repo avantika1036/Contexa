@@ -47,6 +47,8 @@
 
 .capture-tab-audio-state { margin: 8px 0 2px; font-size: 10.5px; line-height: 1.45; color: #d6c79d; }
 .capture-tab-audio-state.is-connected { color: #9fe0bc; }
+.capture-audio-diagnostics { margin: 8px 0 2px; color: #c3cbe0; font-size: 10.5px; line-height: 1.45; }
+.manual-capture-mute-note { margin: 10px 0; color: #7a5a18; font-size: 11px; line-height: 1.5; }
 .capture-card-footer { display: flex; align-items: center; gap: 7px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,.08); color: #9aa8c2; font-size: 10.6px; }
 .privacy-shield { color: #8ce0c0; font-size: 15px; }
 

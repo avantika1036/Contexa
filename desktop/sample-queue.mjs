@@ -40,4 +40,11 @@ export class SampleQueue {
     }
     return output;
   }
+
+  clear() {
+    this.droppedSamples += this.totalSamples;
+    this.chunks = [];
+    this.firstOffset = 0;
+    this.totalSamples = 0;
+  }
 }

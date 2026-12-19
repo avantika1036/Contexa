@@ -1,19 +1,37 @@
 {
   "manifest_version": 3,
   "name": "Contexa Meeting Tab Audio",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Authorize meeting tabs for the current Chrome and Contexa session; audio is routed only for matching active meetings.",
   "minimum_chrome_version": "116",
   "permissions": [
     "activeTab",
     "tabCapture",
     "offscreen",
-    "nativeMessaging"
+    "nativeMessaging",
+    "scripting"
   ],
   "background": {
     "service_worker": "service-worker.js",
     "type": "module"
   },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*",
+        "https://*.zoom.us/*",
+        "https://teams.microsoft.com/*",
+        "https://teams.live.com/*",
+        "https://teams.cloud.microsoft/*",
+        "https://*.webex.com/*",
+        "https://zoom.us/*",
+        "https://webex.com/*"
+      ],
+      "js": ["meeting-mic-state.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_title": "Authorize or revoke Contexa audio for this tab"
   },

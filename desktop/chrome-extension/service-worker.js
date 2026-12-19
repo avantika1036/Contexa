@@ -4,6 +4,7 @@ const NATIVE_HOST = 'com.contexa.meeting_audio';
 const HOST_READY_TIMEOUT_MS = 10_000;
 const AUTHORIZATION_TIMEOUT_MS = 10_000;
 const MAX_AUTHORIZED_TABS = 8;
+const MIC_STATE_FRAME_TTL_MS = 2500;
 
 // Each authorization lasts only for the current Chrome and Contexa session. While
 // both remain open, an authorized tab can be reused without another gesture per call.
@@ -30,6 +31,36 @@ function providerForUrl(value) {
   if (matches('teams.microsoft.com') || matches('teams.live.com') || matches('teams.cloud.microsoft')) return 'teams';
   if (matches('webex.com')) return 'webex';
   return null;
+}
+
+function boundedControlCount(value) {
+  const count = Number(value);
+  return Number.isSafeInteger(count) ? Math.max(0, Math.min(10_000, count)) : 0;
+}
+
+function aggregateMicState(entry) {
+  const now = Date.now();
+  for (const [frameId, reading] of entry.micFrameReadings) {
+    if (now - reading.receivedAt > MIC_STATE_FRAME_TTL_MS) entry.micFrameReadings.delete(frameId);
+  }
+  const readings = [...entry.micFrameReadings.values()];
+  const candidates = readings.filter((reading) => reading.muteLikeControls > 0);
+  const states = new Set(candidates.map((reading) => reading.state));
+  const hasUnknownCandidate = candidates.some((reading) =>
+    reading.classifiedStates !== 1 || !['muted', 'unmuted'].includes(reading.state));
+  let state = 'unknown';
+  if (candidates.length > 0 && !hasUnknownCandidate && states.size === 1) {
+    const candidateState = [...states][0];
+    if (candidateState === 'muted' || candidates.every((reading) => reading.stableReports >= 2)) {
+      state = candidateState;
+    }
+  }
+  return {
+    state,
+    controlsScanned: readings.reduce((total, reading) => Math.min(10_000, total + reading.controlsScanned), 0),
+    muteLikeControls: candidates.reduce((total, reading) => Math.min(10_000, total + reading.muteLikeControls), 0),
+    classifiedStates: candidates.reduce((total, reading) => Math.min(10_000, total + reading.classifiedStates), 0),
+  };
 }
 
 async function ensureOffscreenDocument() {
@@ -121,6 +152,7 @@ async function startAuthorization(tab) {
       authorizationId: null,
       captureId: null,
       port: null,
+      micFrameReadings: new Map(),
     };
     authorizations.set(tab.id, entry);
     port = await connectNativeHost(entry);
@@ -136,6 +168,14 @@ async function startAuthorization(tab) {
     });
     const result = await authorized;
     entry.authorizationId = result.authorizationId;
+    try {
+      await chrome.scripting.executeScript({
+          target: { tabId: tab.id, allFrames: true },
+        files: ['meeting-mic-state.js'],
+      });
+    } catch (error) {
+      console.warn(`[Contexa] Could not inspect the meeting mute control in tab ${tab.id}:`, error?.message || error);
+    }
     updateBadgeForTab(entry);
     console.info(`[Contexa] Persistent tab authorization active for ${provider}, tab=${tab.id}.`);
   } catch (error) {
@@ -314,15 +354,18 @@ function onNativeMessage(tabId, message) {
   }
   if (message?.type === 'capture.attach') {
     entry.captureId = String(message.captureId || '');
+    entry.micFrameReadings.clear();
     entry.allowMeetingLinkAdoption = false;
     entry.adopting = false;
     entry.pendingAdoptionTabId = null;
     void chrome.runtime.sendMessage({ type: 'OFFSCREEN_SET_FORWARDING', tabId, enabled: Boolean(entry.captureId) });
+    void chrome.tabs.sendMessage(tabId, { type: 'REQUEST_MEETING_MIC_STATE' }).catch(() => undefined);
     updateBadgeForTab(entry);
     return;
   }
   if (message?.type === 'capture.pause') {
     if (!message.captureId || message.captureId === entry.captureId) entry.captureId = null;
+    entry.micFrameReadings.clear();
     void chrome.runtime.sendMessage({ type: 'OFFSCREEN_SET_FORWARDING', tabId, enabled: false });
     if (message.allowNextMeeting === true) {
       entry.allowMeetingLinkAdoption = true;
@@ -393,7 +436,7 @@ chrome.action.onClicked.addListener((tab) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'TAB_AUDIO_PCM') {
     const entry = authorizations.get(Number(message.tabId));
     if (entry?.port && entry.captureId && !stoppingTabs.has(entry.tabId)) {
@@ -416,6 +459,50 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       try { entry.port?.postMessage({ type: 'host.ping' }); } catch { /* reconnect on disconnect */ }
     }
     sendResponse({ ok: true });
+    return false;
+  }
+  if (message?.type === 'CONTEXTA_MEETING_MIC_STATE') {
+    const tabId = Number(sender?.tab?.id);
+    const entry = authorizations.get(tabId);
+    const senderProvider = providerForUrl(sender?.url);
+    if (entry && senderProvider === entry.provider && message.provider === entry.provider) {
+      if (!entry.micFrameReadings) entry.micFrameReadings = new Map();
+      const frameId = Number.isInteger(sender?.frameId) ? sender.frameId : 0;
+      const state = ['muted', 'unmuted', 'unknown'].includes(message.state) ? message.state : 'unknown';
+      const reading = {
+        state,
+        controlsScanned: boundedControlCount(message.controlsScanned),
+        muteLikeControls: boundedControlCount(message.muteLikeControls),
+        classifiedStates: boundedControlCount(message.classifiedStates),
+        receivedAt: Date.now(),
+        stableReports: 1,
+      };
+      const previous = entry.micFrameReadings.get(frameId);
+      if (previous
+        && previous.state === reading.state
+        && previous.controlsScanned === reading.controlsScanned
+        && previous.muteLikeControls === reading.muteLikeControls
+        && previous.classifiedStates === reading.classifiedStates
+        && Date.now() - previous.receivedAt <= MIC_STATE_FRAME_TTL_MS) {
+        reading.stableReports = previous.stableReports + 1;
+      }
+      entry.micFrameReadings.set(frameId, reading);
+      if (entry.port && entry.captureId) {
+        const aggregate = aggregateMicState(entry);
+        try {
+          entry.port.postMessage({
+            type: 'meeting.mic_state',
+            captureId: entry.captureId,
+            tabId: entry.tabId,
+            provider: entry.provider,
+            ...aggregate,
+          });
+        } catch (error) {
+          console.warn(`[Contexa] Could not forward microphone mute state for tab ${tabId}:`, error?.message || error);
+        }
+      }
+    }
+    sendResponse({ ok: true, forwarded: Boolean(entry?.port && entry?.captureId && senderProvider === entry.provider && message.provider === entry.provider) });
     return false;
   }
   if (message?.type === 'OFFSCREEN_CAPTURE_ENDED' || message?.type === 'OFFSCREEN_CAPTURE_ERROR') {
@@ -470,6 +557,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     // that the destination is a supported meeting provider.
     entry.url = typeof changeInfo.url === 'string' ? changeInfo.url : '';
     entry.provider = null;
+    entry.micFrameReadings.clear();
     entry.port.postMessage({
       type: 'tab.update', tabId: entry.tabId, browserWindowId: entry.browserWindowId,
       provider: null, url: entry.url || '', title: entry.title || '', active: entry.active,

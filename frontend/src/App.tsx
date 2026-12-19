@@ -82,6 +82,9 @@ type DesktopStatus = {
   captureMode: 'browser_tab' | 'process_loopback' | null;
   tabAudioStatus: 'waiting_for_authorization' | 'bridge_unavailable' | 'unsupported_browser' | 'connected' | 'authorized_waiting' | 'disconnected' | 'stopped' | null;
   tabAudioTitle: string | null;
+  meetingAudioSignal: 'active' | 'quiet' | 'not_detected';
+  microphoneSignal: 'active' | 'quiet' | 'not_detected';
+  meetingAppMuteState: 'muted' | 'unmuted' | 'unknown' | 'not_tracked' | null;
   lastCaptureError: string | null;
 };
 
@@ -375,7 +378,20 @@ function App() {
 
     void refreshDesktopStatus();
     const interval = window.setInterval(() => void refreshDesktopStatus(), 2500);
-    return () => { cancelled = true; window.clearInterval(interval); };
+    const unsubscribeMeetingMicState = window.contexaDesktop.onMeetingMicState((state) => {
+      setDesktopStatus((current) => current
+        ? {
+          ...current,
+          meetingAppMuteState: state,
+          microphoneSignal: state === "unmuted" || state === "not_tracked" ? current.microphoneSignal : "not_detected",
+        }
+        : current);
+    });
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      unsubscribeMeetingMicState();
+    };
   }, []);
 
   useEffect(() => {
@@ -1421,6 +1437,19 @@ function App() {
                       : "Meeting-tab audio is not connected. Click the Contexa extension on this meeting tab to authorize it. Authorization resets when Chrome or Contexa restarts, or when this tab closes or moves. Until connected, only your microphone is captured."}
               </p>
             )}
+            {desktopStatus?.captureActive && (
+              <p className="capture-audio-diagnostics">
+                Meeting audio: {desktopStatus.meetingAudioSignal === "active" ? "signal detected" : desktopStatus.meetingAudioSignal === "quiet" ? "quiet" : "not detected"} ·
+                {" "}microphone: {desktopStatus.microphoneSignal === "active" ? "signal detected" : desktopStatus.microphoneSignal === "quiet" ? "quiet" : "not detected"}.
+                {" "}Contexa mic forwarding: {desktopStatus.meetingAppMuteState === "not_tracked"
+                  ? "enabled for this Zoom Desktop session (Zoom mute is not tracked)"
+                  : desktopStatus.meetingAppMuteState === "unmuted"
+                    ? "enabled (verified unmuted)"
+                    : desktopStatus.meetingAppMuteState === "muted"
+                      ? "blocked (meeting muted)"
+                      : "blocked (mute state unverified)"}.
+              </p>
+            )}
             <button
               className={`capture-toggle-button ${desktopStatus?.autoCaptureEnabled ? "toggle-enabled" : ""}`}
               type="button"
@@ -1597,6 +1626,9 @@ function App() {
                 <span><strong>Advanced audio diagnostics</strong><small>Manual capture and troubleshooting</small></span>
                 <span className="optional-label">ADVANCED</span>
               </summary>
+              <p className="manual-capture-mute-note">
+                Auto Capture follows verified mute state for supported providers. Zoom Workplace Desktop mute state is not tracked; your local microphone remains captured while its Contexa meeting session is active, even when Zoom shows you as muted. Advanced manual capture is separate; stop it manually to stop its microphone stream.
+              </p>
               <div className="meeting-actions">
                 <div className="capture-source-row">
                   <label htmlFor="audio-source">Audio source</label>

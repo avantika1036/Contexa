@@ -12,4 +12,9 @@ contextBridge.exposeInMainWorld('contexaDesktop', {
     ipcRenderer.on('contexa:transcript', listener);
     return () => ipcRenderer.removeListener('contexa:transcript', listener);
   },
+  onMeetingMicState: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('contexa:meeting-mic-state', listener);
+    return () => ipcRenderer.removeListener('contexa:meeting-mic-state', listener);
+  },
 });

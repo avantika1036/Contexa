@@ -707,3 +707,15 @@ test('initial candidate selection ignores retained registry windows after they b
     currentObservation,
   );
 });
+
+
+test('Auto Capture accepts the Zoom mute-tracking deferral consent version without forcing a global pause', () => {
+  assert.equal(resolveAutoCapture({ consentVersion: 2 }), true);
+  assert.equal(resolveAutoCapture({ consentVersion: 2, autoCapturePausedByUser: false }), true);
+  assert.equal(resolveAutoCapture({ consentVersion: 2, autoCapturePausedByUser: true }), false);
+});
+
+test('an existing version-1 consent remains valid after the Zoom Desktop exception is introduced', () => {
+  assert.equal(resolveAutoCapture({ consentVersion: 1, firstRunPromptSeen: true }), true);
+  assert.equal(resolveAutoCapture({ consentVersion: 1, firstRunPromptSeen: true, autoCapturePausedByUser: true }), false);
+});

@@ -56,6 +56,7 @@ async function connectBridge(port) {
 
 const baseCapture = (overrides = {}) => ({
   meetingId: 'meeting-1',
+  sessionKey: 'meet:abc-defg-hij',
   stopping: false,
   processName: 'chrome.exe',
   processId: 4321,
@@ -64,6 +65,10 @@ const baseCapture = (overrides = {}) => ({
   windowId: 515,
   chromeTabCaptureOnly: true,
   appQueue: { pushed: [], push(samples) { this.pushed.push(samples); } },
+  micQueue: {
+    cleared: 0,
+    clear() { this.cleared += 1; },
+  },
   tabAudioSource: null,
   tabAudioStatus: 'waiting_for_authorization',
   ...overrides,
@@ -87,12 +92,82 @@ test('provider URL matching only admits supported HTTPS meeting domains', () => 
   assert.equal(providerForMeetingTabUrl('https://example.com/meet'), null);
 });
 
-test('one-time authorization initially binds provider, browser PID, tab title and native window', () => {
+test('one-time authorization initially binds provider, browser PID, tab identity and native window', () => {
   const capture = baseCapture();
   assert.equal(validateTabCaptureRequest({ capture, payload: basePayload(), browserPid: 4321 }).ok, true);
+  assert.equal(validateTabCaptureRequest({
+    capture,
+    payload: { ...basePayload(), title: 'Jane Doe is presenting - Google Meet', url: 'https://meet.google.com/abc-defg-hij' },
+    browserPid: 4321,
+  }).ok, true);
   assert.equal(validateTabCaptureRequest({ capture, payload: basePayload(), browserPid: 9999 }).code, 'browser_process_mismatch');
   assert.equal(validateTabCaptureRequest({ capture, payload: { ...basePayload(), url: 'https://app.zoom.us/wc/123/join' }, browserPid: 4321 }).code, 'provider_mismatch');
-  assert.equal(validateTabCaptureRequest({ capture, payload: { ...basePayload(), title: 'Other meeting' }, browserPid: 4321 }).code, 'tab_title_mismatch');
+  assert.equal(validateTabCaptureRequest({
+    capture: baseCapture({
+      provider: 'teams',
+      title: 'Auto · Meeting join | Microsoft Teams meeting and 5 more pages - Personal - Microsoft Edge',
+    }),
+    payload: {
+      ...basePayload(),
+      url: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc/0',
+      title: 'Auto · Meeting join | Microsoft Teams meeting | Microsoft Teams',
+    },
+    browserPid: 4321,
+  }).ok, true);
+  assert.equal(validateTabCaptureRequest({
+    capture: baseCapture({
+      provider: 'teams',
+      title: 'Auto · Meeting join | Microsoft Teams meeting and 5 more pages - Personal - Microsoft Edge',
+    }),
+    payload: {
+      ...basePayload(),
+      url: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc/0',
+      title: 'Different Meeting | Microsoft Teams',
+    },
+    browserPid: 4321,
+  }).ok, true);
+  assert.equal(validateTabCaptureRequest({
+    capture: baseCapture({ provider: 'teams', title: 'Meeting | Microsoft Teams' }),
+    payload: {
+      ...basePayload(),
+      url: 'https://teams.microsoft.com/v2/',
+      title: 'Different Meeting | Microsoft Teams',
+    },
+    browserPid: 4321,
+  }).ok, true);
+  assert.equal(validateTabCaptureRequest({
+    capture: baseCapture({
+      provider: 'teams',
+      title: 'Auto · Meeting join | Microsoft Teams meeting and 5 more pages - Personal - Microsoft Edge',
+    }),
+    payload: {
+      ...basePayload(),
+      active: false,
+      url: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc/0',
+      title: 'Different Meeting | Microsoft Teams',
+    },
+    browserPid: 4321,
+  }).code, 'tab_title_mismatch');
+  assert.equal(validateTabCaptureRequest({
+    capture: baseCapture({ provider: 'teams', title: 'Meeting join | Microsoft Teams meeting' }),
+    payload: {
+      ...basePayload(),
+      active: false,
+      url: 'https://teams.microsoft.com/v2',
+      title: 'Different Meeting | Microsoft Teams',
+    },
+    browserPid: 4321,
+  }).code, 'tab_title_mismatch');
+  assert.equal(validateTabCaptureRequest({
+    capture,
+    payload: { ...basePayload(), url: 'https://meet.google.com/xyz-abcd-efg' },
+    browserPid: 4321,
+  }).code, 'meeting_identity_mismatch');
+  assert.equal(validateTabCaptureRequest({
+    capture: { ...capture, sessionKey: null },
+    payload: { ...basePayload(), title: 'Other meeting', url: 'https://meet.google.com/' },
+    browserPid: 4321,
+  }).code, 'tab_title_mismatch');
   assert.equal(validateTabCaptureRequest({ capture, payload: { ...basePayload(), tabId: -1 }, browserPid: 4321 }).code, 'invalid_tab_metadata');
 });
 
@@ -144,6 +219,49 @@ test('authorized tab stays alive across meetings while PCM forwarding is gated b
   assert.ok(firstAttach.captureId);
   assert.equal(capture.tabAudioStatus, 'connected');
   assert.equal(capture.tabAudioSource.tabId, 17);
+  const clearsBeforeMute = capture.micQueue.cleared;
+
+  socket.write(encodeJsonFrame({
+    type: 'meeting.mic_state', captureId: firstAttach.captureId,
+    tabId: 999, provider: 'google_meet', state: 'unmuted',
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(capture.meetingAppMuteState, 'unknown');
+
+  socket.write(encodeJsonFrame({
+    type: 'meeting.mic_state', captureId: firstAttach.captureId,
+    tabId: 17, provider: 'google_meet', state: 'muted',
+    controlsScanned: 18, muteLikeControls: 1, classifiedStates: 1,
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(capture.meetingAppMuteState, 'muted');
+  assert.deepEqual(capture.meetingMicDiagnostics, {
+    controlsScanned: 18, muteLikeControls: 1, classifiedStates: 1,
+  });
+  assert.equal(capture.micQueue.cleared, clearsBeforeMute + 1);
+  const firstMuteUpdateAt = capture.meetingAppMuteStateUpdatedAt;
+  socket.write(encodeJsonFrame({
+    type: 'meeting.mic_state', captureId: firstAttach.captureId,
+    tabId: 17, provider: 'google_meet', state: 'muted',
+    controlsScanned: 18, muteLikeControls: 1, classifiedStates: 1,
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(capture.meetingAppMuteStateUpdatedAt > firstMuteUpdateAt);
+  assert.deepEqual(
+    statuses.filter((event) => event.status === 'meeting_mic_state').map((event) => event.state),
+    ['muted'],
+  );
+  socket.write(encodeJsonFrame({
+    type: 'meeting.mic_state', captureId: firstAttach.captureId,
+    tabId: 17, provider: 'google_meet', state: 'unmuted',
+    controlsScanned: 18, muteLikeControls: 1, classifiedStates: 1,
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(capture.meetingAppMuteState, 'unmuted');
+  assert.deepEqual(
+    statuses.filter((event) => event.status === 'meeting_mic_state').map((event) => event.state),
+    ['muted', 'unmuted'],
+  );
 
   const pcm = Buffer.alloc(8);
   pcm.writeInt16LE(1200, 0);
@@ -169,6 +287,7 @@ test('authorized tab stays alive across meetings while PCM forwarding is gated b
   assert.equal(desktopStopped.allowNextMeeting, true);
   assert.equal(capture.tabAudioSource, null);
   assert.equal(capture.tabAudioStatus, 'authorized_waiting');
+  assert.equal(capture.meetingAppMuteState, 'unknown');
 
   // Silence/out-of-meeting PCM is not accepted while no capture ID is attached.
   socket.write(encodeJsonFrame({

@@ -172,6 +172,18 @@ test('a returning Webex host window before the absence grace cancels the pending
   assert.equal(tracker.consumeEvents().length, 0);
 });
 
+test('a Webex HWND recreation gap under the configured one-minute grace does not end capture', () => {
+  const tracker = new WebexMeetingControlTracker({ windowAbsenceGraceMs: 60_000 });
+  tracker.update([hostWindow({ windowId: '3413572' })], { now: 1_000 });
+  tracker.update([], { now: 2_000 });
+  tracker.update([], { now: 22_000 });
+
+  assert.equal(tracker.consumeEvents().length, 0);
+  const [returned] = tracker.update([hostWindow({ windowId: '3348120' })], { now: 25_000 });
+  assert.equal(returned.webexCallEpoch, 1);
+  assert.equal(returned.webexMeetingControlsPresent, true);
+});
+
  test('a stale positive UIA result preserves the current call identity without counting as a fresh scan', () => {
   const tracker = new WebexMeetingControlTracker();
   tracker.update([hostWindow({ windowId: '3413572' })], { now: 1_000 });

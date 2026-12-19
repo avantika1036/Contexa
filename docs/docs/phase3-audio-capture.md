@@ -1,3 +1,5 @@
+
+
 # Phase 3 — Audio capture architecture
 
 ## Goal
@@ -27,7 +29,7 @@ This first Phase 3 increment adds a Manifest V3 Chrome extension and a Windows N
 - The offscreen document keeps tab playback audible, but its PCM worklet output is gated off unless the desktop attaches that exact tab to a current meeting session.
 - The desktop bridge listens only on `127.0.0.1` and requires a random token from the current desktop process. It sends only meeting-active/terminal-stop state to the extension; meeting IDs, titles and invitation URLs are not part of this global state message.
 - The extension does not read Gmail, Calendar, WhatsApp or other source-page contents. It only recognizes supported HTTPS meeting invitation URLs on the meeting-provider domains already listed in its host permissions; full invitation URLs are not logged.
-- Initial authorization validates the current detected meeting, top-level browser PID, provider and window/title pairing. Later attachments require the same tab, Chrome browser window, native HWND, top-level browser PID and provider. A different tab or browser window cannot inherit that authorization.
+- Initial authorization validates the current detected meeting, top-level browser PID and provider. For Google Meet, it matches the call code in the tab URL to the detected meeting identity, since Meet's browser-window title and tab title can differ. Other providers also require the normalized title to match. Later attachments require the same tab, Chrome browser window, native HWND, top-level browser PID and provider. A different tab or browser window cannot inherit that authorization.
 - Up to eight tabs can remain separately authorized. Only one matching tab source is attached to a given active meeting capture at a time.
 - Closing a tab, moving it to another browser window, revoking its extension authorization, disconnecting the native host, or quitting Contexa stops its stream. Restarting Chrome or Contexa requires the user to authorize the tab again.
 - Tab audio is sent as mono 48 kHz signed 16-bit PCM. The microphone retains its separate channel.
@@ -39,6 +41,7 @@ This first Phase 3 increment adds a Manifest V3 Chrome extension and a Windows N
 
 1. Open `chrome://extensions` and enable Developer mode.
 2. Select **Load unpacked** and choose `C:\Work\Contexa\desktop\chrome-extension`.
+   After updating the extension, select **Reload** here and reload the meeting tab so the updated mute-state detector runs.
 3. Copy the extension ID displayed by Chrome.
 4. From PowerShell at `C:\Work\Contexa`, run:
 
@@ -60,10 +63,15 @@ The native host is compiled from `desktop/native-host/ContexaNativeHost.cs` by t
 - After the first authorization, recognized invitation links opened in new tabs are adopted into the already-authorized tab when it is idle and the previous meeting has reached a terminal stop. The active meeting is never navigated away to make room for a second meeting.
 - Authorization is scoped to one tab and its original Chrome browser window. Moving that tab to another Chrome window requires authorizing it again.
 - The same authorized tab is reused across sequential meetings and page navigations during the current Chrome and Contexa session. Restarting either app, closing the tab, or moving it to another Chrome window requires authorization again. Audio is forwarded only when the tab is attached to a matching active Contexa session.
-- Initial authorization checks provider, browser PID and normalized title against the detected meeting. Later attachments use the stored tab/window binding and provider checks rather than relying on the changing meeting title.
+- Initial authorization checks provider and browser PID; Google Meet is bound by its call code, while other providers compare normalized titles. For Teams, an explicit click on the active Teams tab can authorize that exact tab when browser-generated titles or routes differ. Later attachments use the stored tab/window binding and provider checks rather than relying on changing titles.
 - Other Chromium browsers and Firefox are not wired to this extension yet; their process audio is disabled rather than broadly captured.
 - Native Zoom, Teams, and Webex still use the existing process-loopback path where available. Their isolated-audio alternatives are not part of this increment.
-- The local microphone mute state is not inferred from a meeting UI. Unknown mute state is not treated as permission to suppress or invent audio.
+- Native process loopback uses `loopback-capture`'s documented 48 kHz, stereo, signed 16-bit PCM format. Its application/process-tree scope is not equivalent to an isolated meeting-call stream.
+- Desktop status reports whether recent non-silent signal was observed on the meeting and microphone channels. A quiet channel is not treated as proof that a participant is muted.
+- The microphone channel is forwarded only while the meeting application's mute control is positively identified as unmuted. A verified muted state immediately clears queued microphone samples; unknown, stale, conflicting or unavailable state blocks that channel. Meeting audio on the separate channel continues.
+- Chrome's extension checks visible button labels across matching provider frames and open shadow roots to identify the microphone mute state. It combines frame evidence and requires stable, consistent unmuted evidence before forwarding the microphone. Only `muted`, `unmuted` or `unknown` and aggregate control counts are reported to the authorized desktop session. Native Zoom, Teams and Webex use all accessible descendants in the meeting window's Windows UI Automation tree. No page text, button history or audio samples are sent or stored to determine mute state.
+- Mute state has a short freshness lease. If its signal stops updating, Contexa blocks microphone forwarding until it is verified unmuted again. The desktop status card shows whether microphone forwarding is enabled, blocked by mute, or blocked because state is unverified.
+- Webex desktop may recreate its top-level window during a call. Contexa allows a one-minute verified-window absence by default before ending that call identity; `CONTEXA_WEBEX_WINDOW_ABSENCE_SECONDS` can raise this grace, with a 20-second minimum.
 - The remote tab channel is a mixed meeting output. Speaker separation and diarization are Phase 4 work.
 - Windows hardware/device routing can affect whether Chrome's tab stream itself contains the expected remote audio. Verify the `app_rms` / `appActiveFrames` diagnostics and compare with a known audible remote speaker before claiming that path is validated.
 
@@ -79,4 +87,20 @@ The native host is compiled from `desktop/native-host/ContexaNativeHost.cs` by t
 - Revoking the extension authorization stops that tab's stream without ending the Contexa meeting session.
 - Ending the Contexa meeting closes its audio forwarding gate. A subsequent recognized meeting link opened in a new tab is automatically routed into the authorized tab, without copying the URL or clicking the extension again.
 - Audio frames are not delivered to the desktop while no matching meeting session is active.
+- Meeting mute blocks and clears the microphone channel; unmute resumes it only after a fresh verified unmuted state arrives.
+- Unknown, stale, conflicting or inaccessible meeting mute state blocks the microphone channel rather than assuming it is unmuted.
+- Desktop status shows meeting-side and microphone signal separately and reports whether microphone forwarding is enabled or blocked.
 - Closing Chrome or the meeting tab disconnects the bridge and leaves the microphone/session cleanup safe.
+
+## Live-call validation required before release
+
+Automated tests cannot prove that a particular Windows audio route contains the expected call audio. Before calling Phase 3 release-ready, run one real call per supported provider using a second consenting participant:
+
+1. Start Contexa Desktop and enable Auto Capture. For a Chrome meeting, authorize the detected tab with the Contexa extension.
+2. Ask the other participant to speak while your microphone is silent. Confirm **Meeting audio: signal detected** and check that the resulting transcript is on the meeting channel.
+3. Keep the other participant silent and speak locally. Confirm **Microphone: signal detected** and check that the transcript is on the microphone channel.
+4. Toggle the meeting application's microphone mute and unmute controls. Verify the UI says **blocked (meeting muted)** and the microphone transcript channel stops; after unmuting, verify it says **enabled (verified unmuted)** and microphone transcription resumes. When it says **blocked (mute state unverified)**, no microphone audio should be sent.
+5. Repeat for Chrome-hosted Google Meet, Zoom, Teams, and Webex, then for the installed native Zoom, Teams, and Webex clients where available. Confirm that each app exposes a detectable accessible mute label; if not, microphone capture must remain blocked. Native clients use process-tree loopback, so verify that unrelated system audio is not present and note any app sounds included in the meeting channel.
+6. Confirm the Chrome extension badge and tab playback remain correct, then stop the meeting and verify both capture indicators return to inactive.
+
+Only report the signal states, provider/client type, and whether microphone audio stopped on mute and resumed on unmute. Do not share participant audio or private transcript text. Phase 3 is not release-validated until these live-call checks pass; if a client does not expose a verified mute signal, Contexa safely blocks its microphone channel and that provider's mute automation remains unsupported.

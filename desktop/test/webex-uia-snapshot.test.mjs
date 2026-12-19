@@ -19,8 +19,14 @@ test('Webex UIA helper catches expected probe errors and always emits a JSON res
   assert.match(script, /exit\s+0\s*$/);
 });
 
-test('Webex UIA helper only inspects meeting-control names and does not serialize private process metadata', () => {
-  assert.match(script, /@\('End meeting', 'Leave meeting', 'End call', 'Leave call'\)/i);
+test('Webex UIA helper only returns recognized meeting/microphone states and does not serialize labels', () => {
+  assert.match(script, /'End meeting', 'Leave meeting', 'End call', 'Leave call'/i);
+  assert.match(script, /'Mute', 'Unmute'/i);
+  assert.match(script, /microphoneState\s*=\s*'unknown'/);
+  assert.match(script, /\$result\.microphoneControlsFound/);
+  assert.match(script, /\$microphoneStates\.Add\('muted'\)/);
+  assert.match(script, /\$microphoneStates\.Add\('unmuted'\)/);
+  assert.doesNotMatch(script, /\$result\.[A-Za-z]+\s*=\s*\$controlName/);
   assert.doesNotMatch(script, /ConvertTo-Json[^\n]*(?:commandLine|ExecutablePath)/i);
   assert.match(script, /webexExecutablePathVerified|executablePathVerified/);
 });
@@ -28,14 +34,15 @@ test('Webex UIA helper only inspects meeting-control names and does not serializ
 
 test('Webex UIA helper resolves the top-level host window before scanning its controls', () => {
   assert.match(script, /TreeScope\]::Children/);
-  assert.match(script, /\$hostWindow\.FindFirst\(/);
+  assert.match(script, /\$hostWindow\.FindAll\(/);
   assert.doesNotMatch(script, /RootElement\.FindAll\([\s\S]{0,180}TreeScope\]::Descendants/);
 });
 
 test('Webex UIA helper searches control names in one combined tree traversal', () => {
   assert.match(script, /System\.Windows\.Automation\.OrCondition/);
   assert.match(script, /combinedNameCondition/);
-  assert.equal((script.match(/\.FindFirst\(/g) || []).length, 1);
+  assert.match(script, /\$hostWindow\.FindAll\([\s\S]{0,180}combinedNameCondition/);
+  assert.doesNotMatch(script, /\$hostWindow\.FindFirst\(/);
 });
 
 test('Webex UIA helper reports bounded probe duration for diagnostics', () => {

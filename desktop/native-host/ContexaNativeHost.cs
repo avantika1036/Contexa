@@ -244,6 +244,13 @@ internal static class ContexaNativeHost
                             if (data.Length > 70 * 1024) throw new InvalidDataException("Chrome audio frame is too large.");
                             WriteMessage(desktop, message, desktop);
                         }
+                        else if (type == "meeting.mic_state")
+                        {
+                            if (String.IsNullOrEmpty(activeCaptureId) || Text(message, "captureId") != activeCaptureId) continue;
+                            string state = Text(message, "state");
+                            if (state != "muted" && state != "unmuted" && state != "unknown") continue;
+                            WriteMessage(desktop, message, desktop);
+                        }
                         else if (type == "host.ping")
                         {
                             WriteMessage(desktop, message, desktop);
