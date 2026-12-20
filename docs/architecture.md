@@ -25,12 +25,14 @@ See `docs/session-lifecycle.md` for how one real meeting maps to one session (de
 1. After the user grants consent and enables Auto Capture, Electron detects supported meeting windows. Chrome meeting audio is captured from the user-authorized tab through the extension; native meeting apps use process-loopback, and unsupported browsers do not fall back to browser-wide capture. The physical microphone remains on a separate channel.
 2. Stream captured audio to Deepgram for real-time speech-to-text. Multilingual mode uses Deepgram Nova-3 Multi (`DEEPGRAM_LANGUAGE=multi`) and optional language hints.
 3. Persist finalized transcript segments with timestamps, confidence, word timing, and available speaker IDs.
-4. At present, structured-memory extraction runs after a meeting ends through the Groq-compatible
-   API when `GROQ_API_KEY` is configured and the `memory_items` table exists. Live incremental
-   extraction with durable jobs and cost budgets is a later milestone.
-5. Persist memory items with evidence quotes, source segment IDs, timestamps, related entities, and deduplication metadata.
-6. Ask Contexa retrieves relevant transcript segments (keyword match plus recent context) and saved memory, and returns a grounded answer with validated evidence quotes (`docs/meeting-qa.md`).
-7. Next: live incremental memory, a time-range catch-up narrative, "I'm lost", semantic retrieval and contradiction handling.
+4. Finalized transcript segments are accumulated into bounded incremental batches. A PostgreSQL-backed
+   queue schedules extraction after the configured segment threshold; a final reconciliation job is
+   queued when the meeting ends. No Groq call is made per transcript segment.
+5. A cursor-based worker extracts source-grounded topics, facts, proposals, arguments, questions,
+   decisions and action items, then persists validated candidates as `MemoryItem` rows.
+6. Ask Contexa retrieves relevant transcript segments (keyword match plus recent context) and saved
+   memory, and returns a grounded answer with validated evidence quotes (`docs/meeting-qa.md`).
+7. Next: semantic retrieval, temporal catch-up, "I'm lost", contradiction handling and richer memory views.
 
 ## Technology stack
 
@@ -53,7 +55,7 @@ See `docs/session-lifecycle.md` for how one real meeting maps to one session (de
 
 ## Current limitations
 
-Raw audio is not stored by Contexa. Interim transcript results are transient; finalized transcript segments are persisted. Structured-memory items may be incomplete or incorrect, so they retain source quotes and timestamps for review. Grounded Q&A is implemented, but retrieval is keyword-based (pgvector is installed but not yet used), and generated catch-up summaries and live memory are not implemented yet. Authentication and authorization are not implemented; keep the development server local. Browser per-window audio support varies; when the browser cannot expose the Zoom window output, a native helper using process-specific capture is needed for reliable meeting-only desktop audio.
+Raw audio is not stored by Contexa. Interim transcript results are transient; finalized transcript segments are persisted. Structured-memory extraction is incremental and durable, but items may be incomplete or incorrect, so they retain source quotes and timestamps for review. Grounded Q&A is implemented, but retrieval is keyword-based (pgvector is installed but not yet used); temporal catch-up and "I'm lost" experiences remain Phase 6 work. Authentication and authorization are not implemented; keep the development server local. Browser per-window audio support varies; the Chrome integration uses explicitly authorized tab capture, while native desktop capture remains process-scoped.
 
 Platform-specific meeting integrations and advanced multi-agent workflows are deferred until the core MVP works.
 
@@ -65,20 +67,27 @@ For multilingual speech, set `DEEPGRAM_LANGUAGE=multi`. Optional `DEEPGRAM_LANGU
 
 ## Structured meeting memory
 
-After the meeting ends, finalized transcript segments are processed in bounded overlapping batches when `GROQ_API_KEY` is configured and the `memory_items` table is available. This is batch processing over a saved transcript, not live mid-meeting extraction. The default compatible API endpoint is `https://api.groq.com/openai/v1`, and the recommended model configuration for this project is `openai/gpt-oss-120b`.
+Structured memory is extracted from finalized transcript segments through a durable PostgreSQL queue. The transcript remains the source of truth; `MemoryItem` rows are derived, auditable records rather than replacements for the transcript.
+
+The default workflow queues an incremental job after at least 12 unprocessed finalized segments (`MEMORY_INCREMENTAL_MIN_SEGMENTS`). Each request handles at most 20 new segments (`MEMORY_BATCH_SEGMENTS`) and includes up to 4 previous segments as context (`MEMORY_CONTEXT_OVERLAP_SEGMENTS`). This is deliberately batch-triggered, not one provider request per segment. When a meeting ends, a final job advances the same cursor to the final transcript high-water mark.
+
+The queue is stored in `memory_extraction_jobs`; `meeting_memory_cursors` stores the per-meeting transcript cursor and conservative request/token budget reservations. One active job is allowed per meeting so incremental, final and manual triggers cannot race each other over the same cursor. PostgreSQL workers claim jobs with `FOR UPDATE SKIP LOCKED`. Worker leases are renewed while a provider request is in flight; a graceful shutdown releases its active job, and expired leases are periodically recovered after a crash.
+
+Retries use bounded exponential backoff. Queue deduplication coalesces repeated triggers and updates the target transcript boundary of an active job. Input-token budgets are conservative estimates based on serialized UTF-8 context size; they are not provider-reported token usage. Budget reservations are committed before outbound requests so a crash cannot reset the spend guard. A failure after the provider accepts a request but before the cursor commits can cause that batch to be requested again; persisted memory writes are idempotent, but exactly-once external API billing cannot be guaranteed across that crash window.
 
 The extractor returns schema-constrained candidates in these categories:
 
 - Topics and facts
-- Proposals
-- Supporting or opposing arguments
-- Decisions
-- Open questions
-- Action items
-- People and entities
+- Proposals and supporting/opposing arguments
+- Questions and open questions
+- Decisions with an evidence-supported decision state
+- Action items and explicit owners
+- Events, people and entities
 
-Each persisted item includes a meeting ID, source transcript segment IDs, start/end timestamps, an evidence quote, related entities, and extraction metadata. The persistence layer verifies that the evidence quote occurs in the referenced transcript context and deduplicates items by meeting, category, and normalized title. The model is instructed to preserve the language(s) used in the transcript evidence rather than translating all items into English.
+Each persisted item includes a meeting ID, source transcript segment IDs, start/end timestamps, an evidence quote, related entities, speaker attribution when unambiguous, and extraction metadata. The persistence layer validates that every candidate cites supplied transcript segments and that its evidence quote occurs in those referenced segments. Items are deduplicated by meeting, category and normalized title; decision state only advances when newer evidence supports it.
 
-`GET /api/memory/status` separately reports whether the provider is configured and whether the `memory_items` schema exists. If migrations are missing, automatic extraction stays disabled and the UI displays migration guidance. The API key stays on the backend. Transcript text is sent to Groq for extraction when this feature is configured; raw audio is not stored.
+`GET /api/memory/status` reports provider configuration, schema readiness, queue readiness and budget limits. `GET /api/meetings/{meeting_id}/memory/status` reports the latest job, cursor and budget usage. `POST /api/meetings/{meeting_id}/memory/extract` enqueues an asynchronous manual/final job and returns HTTP 202; it no longer holds the request open while Groq runs. The worker only makes provider calls when a key is configured. Queued jobs remain persisted if the provider key is absent, but are not processed until configuration is restored and FastAPI is restarted.
 
-Structured memory is not the same as a verified decision record: model-generated items must remain traceable to transcript evidence and should be reviewed when appropriate. Grounded question answering is implemented; live catch-up generation and live incremental memory are separate follow-up milestones.
+The default compatible API endpoint is `https://api.groq.com/openai/v1`, with `openai/gpt-oss-120b` as the example model. The API key stays on the backend. Transcript text is sent to the configured provider only when this feature is enabled; raw audio is not stored or sent to the memory extractor.
+
+See [structured-memory.md](structured-memory.md) for configuration and [phase5-memory-architecture.md](phase5-memory-architecture.md) for the queue lifecycle, recovery semantics and next Phase 5 work.

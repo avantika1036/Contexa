@@ -16,7 +16,6 @@ from app.config import settings
 @pytest.fixture
 def client(monkeypatch):
     from app import main as main_module
-    main_module.MEMORY_EXTRACTION_JOBS.clear()
     # Automated tests must never call a billable external LLM, even if a real key
     # is present in the developer's local .env file.
     monkeypatch.setattr(settings, "groq_api_key", None)
@@ -90,21 +89,19 @@ def test_end_meeting_is_idempotent(client: TestClient) -> None:
     assert second.json()["status"] == "ended"
 
 
-def test_ending_meeting_schedules_one_batched_memory_extraction(client: TestClient, monkeypatch) -> None:
+def test_ending_meeting_enqueues_one_persistent_final_memory_job(client, monkeypatch) -> None:
     from app import main as main_module
+    from app.models import MemoryExtractionJob
 
     meeting = create_session(client, "Auto extraction at end")
     monkeypatch.setattr(settings, "memory_auto_extract_on_end", True)
-    monkeypatch.setattr(settings, "groq_api_key", "test-groq-key")
-    monkeypatch.setattr(settings, "xai_api_key", None)
-    monkeypatch.setattr(main_module, "_memory_schema_ready", lambda bind=main_module.engine: True)
-    calls: list[str] = []
-
-    async def fake_process_meeting(factory, meeting_id, **kwargs):
-        calls.append(meeting_id)
-        return {"processed_segments": 0, "items": []}
-
-    monkeypatch.setattr(main_module, "process_meeting_transcript_memory", fake_process_meeting)
+    # A transcript is required before a final extraction job can be created.
+    with _factory_for_test()() as session:
+        session.add(TranscriptSegment(
+            meeting_id=meeting["id"], text="We should ship the first version next week.",
+            start_seconds=1.0, end_seconds=3.0,
+        ))
+        session.commit()
 
     first = client.post(f"/api/meetings/{meeting['id']}/end")
     second = client.post(f"/api/meetings/{meeting['id']}/end")
@@ -112,10 +109,50 @@ def test_ending_meeting_schedules_one_batched_memory_extraction(client: TestClie
     assert first.status_code == 200
     assert first.json()["status"] == "ended"
     assert second.status_code == 200
-    assert calls == [meeting["id"]]
+    with _factory_for_test()() as session:
+        jobs = session.query(MemoryExtractionJob).filter_by(meeting_id=meeting["id"], job_type="final").all()
+        assert len(jobs) == 1
+        assert jobs[0].status == "queued"
     job_status = client.get(f"/api/meetings/{meeting['id']}/memory/status").json()
-    assert job_status["status"] == "skipped"
-    assert "No transcript segments" in job_status["message"]
+    assert job_status["status"] == "queued"
+    assert "persistent" in job_status["message"].lower() or "background" in job_status["message"].lower()
+
+
+def test_late_final_transcript_flush_after_end_queues_final_job(client, monkeypatch) -> None:
+    from app import main as main_module
+    from app.models import MemoryExtractionJob
+
+    meeting = create_session(client, "Late transcript flush")
+    monkeypatch.setattr(settings, "memory_auto_extract_on_end", True)
+    monkeypatch.setattr(settings, "memory_incremental_enabled", True)
+    ended = client.post(f"/api/meetings/{meeting['id']}/end")
+    assert ended.status_code == 200
+    assert ended.json()["status"] == "ended"
+
+    # A final Deepgram result can race with the end-session request. It must trigger
+    # final reconciliation even when it is below the live incremental batch threshold.
+    factory = _factory_for_test()
+    persisted = main_module._persist_final_segment(
+        factory,
+        meeting["id"],
+        text_value="The final participant confirms the launch date.",
+        start_seconds=5.0,
+        end_seconds=7.0,
+        speaker_id=0,
+        audio_channel=0,
+        confidence=0.99,
+        words=[],
+    )
+    with factory() as session:
+        jobs = session.query(MemoryExtractionJob).filter_by(meeting_id=meeting["id"], job_type="final").all()
+        assert len(jobs) == 1
+        assert jobs[0].target_segment_id == persisted["id"]
+        assert jobs[0].status == "queued"
+
+
+def _factory_for_test():
+    from app.database import get_session_factory
+    return app.dependency_overrides[get_session_factory]()
 
 
 def test_ending_unknown_meeting_returns_404(client: TestClient) -> None:
@@ -517,6 +554,7 @@ def test_memory_status_uses_manual_mode_when_provider_is_configured(client, monk
     monkeypatch.setattr(settings, "xai_api_key", None)
     monkeypatch.setattr(settings, "memory_auto_extract_on_end", False)
     monkeypatch.setattr(main_module, "_memory_schema_ready", lambda bind=main_module.engine: True)
+    monkeypatch.setattr(main_module, "_memory_queue_schema_ready", lambda bind=main_module.engine: True)
 
     response = client.get("/api/memory/status")
 
@@ -525,9 +563,9 @@ def test_memory_status_uses_manual_mode_when_provider_is_configured(client, monk
     assert body["configured"] is True
     assert body["provider"] == "groq"
     assert body["automatic_extraction"] is False
-    assert body["extraction_timing"] == "manual"
-    assert "manual mode" in body["message"]
-    assert "No Groq requests are made during live capture" in body["message"]
+    assert body["extraction_timing"] == "incremental"
+    assert "incremental structured memory is enabled" in body["message"].lower()
+    assert "final meeting-end reconciliation is disabled" in body["message"].lower()
 
 
 def test_manual_memory_extraction_batches_more_segments_per_provider_call(client, monkeypatch) -> None:
@@ -568,7 +606,7 @@ def test_memory_job_status_starts_automatically_and_reports_missing_meeting(clie
     response = client.get(f"/api/meetings/{meeting['id']}/memory/status")
     assert response.status_code == 200
     assert response.json()["status"] == "not_started"
-    assert "when the meeting ends" in response.json()["message"]
+    assert "bounded batch processing while the meeting is active" in response.json()["message"]
 
     missing = client.get("/api/meetings/not-a-real-session/memory/status")
     assert missing.status_code == 404
@@ -733,30 +771,31 @@ def test_memory_extractor_does_not_persist_unsupported_evidence(client) -> None:
 
 
 
-def test_manual_memory_extraction_calls_service_when_configured(client, monkeypatch) -> None:
-    from app import main as main_module
+def test_manual_memory_extraction_enqueues_a_persistent_job(client, monkeypatch) -> None:
+    from app.models import MemoryExtractionJob
 
     monkeypatch.setattr(settings, "xai_api_key", "unit-test-key")
-
-    async def fake_process(session_factory, meeting_id, *, api_key, model, base_url):
-        assert api_key == "unit-test-key"
-        assert meeting_id
-        assert model == settings.memory_model
-        assert base_url == settings.memory_base_url
-        return {"processed_segments": 2, "items": []}
-
-    monkeypatch.setattr(main_module, "process_meeting_transcript_memory", fake_process)
     meeting = create_session(client, "Manual memory extraction test")
+    factory = app.dependency_overrides[get_session_factory]()
+    with factory() as session:
+        session.add(TranscriptSegment(
+            meeting_id=meeting["id"], text="We agreed to review the release plan on Friday.",
+            start_seconds=1.0, end_seconds=4.0,
+        ))
+        session.commit()
 
     response = client.post(f"/api/meetings/{meeting['id']}/memory/extract")
 
-    assert response.status_code == 200, response.text
-    assert response.json() == {
-        "meeting_id": meeting["id"],
-        "processed_segments": 2,
-        "item_count": 0,
-        "items": [],
-    }
+    assert response.status_code == 202, response.text
+    payload = response.json()
+    assert payload["meeting_id"] == meeting["id"]
+    assert payload["job_id"]
+    assert payload["status"] == "queued"
+    with factory() as session:
+        job = session.get(MemoryExtractionJob, payload["job_id"])
+        assert job is not None
+        assert job.job_type == "manual"
+        assert job.status == "queued"
 
 
 def test_question_and_event_memory_types_can_be_saved_and_filtered(client: TestClient) -> None:

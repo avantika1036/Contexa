@@ -127,6 +127,7 @@ def _segment_to_context(segment: TranscriptSegment) -> dict[str, object]:
         "start_seconds": segment.start_seconds,
         "end_seconds": segment.end_seconds,
         "speaker_id": segment.speaker_id,
+        "audio_channel": segment.audio_channel,
         "text": segment.text,
     }
 
@@ -162,14 +163,15 @@ async def extract_candidates(
     api_key: str,
     model: str,
     base_url: str = "https://api.groq.com/openai/v1",
+    max_output_tokens: int = 1600,
 ) -> list[MemoryCandidate]:
-    """Ask Grok for schema-constrained candidates; the caller handles persistence."""
+    """Ask the configured provider for schema-constrained candidates; the caller handles persistence."""
     from openai import AsyncOpenAI
 
     if not context_segments:
         return []
 
-    client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+    client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=120.0, max_retries=1)
     try:
         response = await client.responses.parse(
             model=model,
@@ -184,6 +186,7 @@ async def extract_candidates(
                 },
             ],
             text_format=MemoryExtractionResult,
+            max_output_tokens=max(256, min(int(max_output_tokens), 4096)),
         )
         parsed = response.output_parsed
         if parsed is None:

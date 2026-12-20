@@ -532,22 +532,26 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
+    let terminal = false;
     if (!selectedMeetingId) return () => { cancelled = true; };
 
     async function loadMemory() {
+      if (terminal || cancelled) return;
       try {
         const response = await fetch(`${API_BASE}/api/meetings/${encodeURIComponent(selectedMeetingId!)}/memory`);
         if (response.ok) {
           const items = (await response.json()) as MemoryItem[];
           if (!cancelled) setMemoryItems(items);
         }
-        // Poll the post-meeting job separately so the user can see progress/failure
-        // without opening server logs or clicking the extraction button.
         const statusResponse = await fetch(`${API_BASE}/api/meetings/${encodeURIComponent(selectedMeetingId!)}/memory/status`);
         if (statusResponse.ok) {
           const job = (await statusResponse.json()) as { status?: string; message?: string };
           if (!cancelled && job.status && job.status !== "not_started" && job.message) {
             setMemoryMessage(job.message);
+          }
+          if (selectedMeetingStatus === "ended" && job.status
+            && !["queued", "processing"].includes(job.status)) {
+            terminal = true;
           }
         }
       } catch {
@@ -555,17 +559,11 @@ function App() {
       }
     }
     void loadMemory();
-    // Keep refreshing during the post-meeting extraction window. The backend runs
-    // one batched Groq extraction after the session is ended, then this effect stops.
     const shouldPoll = selectedMeetingStatus === "active" || selectedMeetingStatus === "ended";
     const interval = shouldPoll ? window.setInterval(() => void loadMemory(), 2500) : null;
-    const endedPollTimeout = selectedMeetingStatus === "ended" && interval !== null
-      ? window.setTimeout(() => window.clearInterval(interval), 45000)
-      : null;
     return () => {
       cancelled = true;
       if (interval !== null) window.clearInterval(interval);
-      if (endedPollTimeout !== null) window.clearTimeout(endedPollTimeout);
     };
   }, [selectedMeetingId, selectedMeetingStatus]);
 
@@ -1339,30 +1337,55 @@ function App() {
       return;
     }
 
+    const meetingId = selectedMeetingId;
     setExtractingMemory(true);
-    setMemoryMessage("Extracting structured memory from saved transcript segments…");
+    setMemoryMessage("Adding transcript processing to the persistent memory queue…");
     try {
       const response = await fetch(
-        `${API_BASE}/api/meetings/${encodeURIComponent(selectedMeetingId)}/memory/extract`,
+        `${API_BASE}/api/meetings/${encodeURIComponent(meetingId)}/memory/extract`,
         { method: "POST" },
       );
       if (!response.ok) throw new Error(await responseError(response));
-      const result = (await response.json()) as {
-        processed_segments: number;
-        item_count: number;
-        items: MemoryItem[];
-      };
-      setMemoryItems(result.items);
-      setMemoryMessage(
-        `Processed ${result.processed_segments} transcript segment(s); ${result.item_count} structured memory item(s) are saved.`,
-      );
+      const queued = await response.json() as { status: string; message: string };
+      if (queued.status === "skipped") {
+        setMemoryMessage(queued.message);
+        return;
+      }
+      setMemoryMessage("Memory extraction is queued. You can continue using the meeting workspace.");
+
+      // The backend owns retries and restart recovery. The UI only polls durable status.
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1000));
+        const [statusResponse, memoryResponse] = await Promise.all([
+          fetch(`${API_BASE}/api/meetings/${encodeURIComponent(meetingId)}/memory/status`),
+          fetch(`${API_BASE}/api/meetings/${encodeURIComponent(meetingId)}/memory`),
+        ]);
+        if (memoryResponse.ok) {
+          const items = await memoryResponse.json() as MemoryItem[];
+          if (selectedMeetingId === meetingId) setMemoryItems(items);
+        }
+        if (!statusResponse.ok) continue;
+        const status = await statusResponse.json() as {
+          status?: string; message?: string; processed_segments?: number; item_count?: number;
+        };
+        if (status.status === "succeeded" || status.status === "skipped") {
+          setMemoryMessage(status.message || `Memory extraction completed: ${status.item_count ?? 0} item(s) saved.`);
+          break;
+        }
+        if (status.status === "dead" || status.status === "failed") {
+          setMemoryMessage(status.message || "Memory extraction could not complete. Check the backend job status and logs.");
+          break;
+        }
+        if (status.message) setMemoryMessage(status.message);
+      }
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Unknown extraction error.";
-      setMemoryMessage(`Memory extraction failed: ${detail}`);
+      setMemoryMessage(`Memory extraction could not be queued: ${detail}`);
     } finally {
       setExtractingMemory(false);
     }
   }
+
 
   function openTranscriptEvidence(item: MemoryItem) {
     const sourceSegment = transcriptSegments.find((segment) => item.source_segment_ids.includes(segment.id));

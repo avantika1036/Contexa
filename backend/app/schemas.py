@@ -143,6 +143,13 @@ class MemoryExtractionResponse(BaseModel):
     items: list[MemoryItemRead]
 
 
+class MemoryJobEnqueueResponse(BaseModel):
+    meeting_id: str
+    job_id: str | None = None
+    status: str
+    message: str
+
+
 class MeetingChatTurn(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(min_length=1, max_length=4000)

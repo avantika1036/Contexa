@@ -121,3 +121,14 @@ counted, and the next successful client sequence exposes the missing interval.
 Detailed counters remain inside the collapsed **Audio diagnostics** and **Transcription
 diagnostics** panels. The default capture view shows source availability and capture state,
 not engineering counters.
+
+
+## Phase 5.1: persistent structured-memory processing
+
+Structured meeting memory is now queued in PostgreSQL. `memory_extraction_jobs` stores durable work state, retry attempts, leases, idempotency keys, target transcript high-water marks and request/token estimates. `meeting_memory_cursors` stores the last successfully processed transcript segment and the per-meeting cost budget. The transcript remains the source of truth; a cursor advances only after candidates have been validated and their evidence-backed memory items have been upserted.
+
+When incremental extraction is enabled, Contexa queues work after a configurable batch of finalized transcript segments (12 by default), rather than making a provider request for every segment. Each request includes a small overlap from the preceding batch so decisions and topics can retain context. A final job is queued after the meeting ends to process the remaining transcript. PostgreSQL workers claim jobs with `FOR UPDATE SKIP LOCKED`; expired processing leases are recovered at startup. Failed jobs use bounded exponential backoff and become terminal after the configured attempt limit.
+
+The default budgets are 24 provider requests and 60,000 estimated input tokens per meeting, with a 6,000-token estimated input limit per request and 1,600 output tokens. Input token values are estimated from serialized context size (roughly four characters per token); they are conservative cost guards, not exact provider billing measurements. A reservation is recorded before the outbound call so a process crash cannot silently reset the budget. Provider retries may consume additional reservations.
+
+Useful settings in the repository-root `.env` are `MEMORY_INCREMENTAL_ENABLED`, `MEMORY_INCREMENTAL_MIN_SEGMENTS`, `MEMORY_BATCH_SEGMENTS`, `MEMORY_CONTEXT_OVERLAP_SEGMENTS`, `MEMORY_MAX_REQUESTS_PER_MEETING`, `MEMORY_MAX_ESTIMATED_TOKENS_PER_MEETING`, `MEMORY_MAX_ESTIMATED_TOKENS_PER_REQUEST`, `MEMORY_JOB_MAX_ATTEMPTS`, `MEMORY_JOB_LEASE_SECONDS` and `MEMORY_WORKER_ENABLED`. After updating, run `python -m alembic upgrade head` from `backend`. No database reset is required.

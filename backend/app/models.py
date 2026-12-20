@@ -114,3 +114,56 @@ class MemoryItem(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
+
+
+class MeetingMemoryCursor(Base):
+    """Durable per-meeting transcript cursor and extraction budget."""
+
+    __tablename__ = "meeting_memory_cursors"
+
+    meeting_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("meetings.id", ondelete="CASCADE"), primary_key=True
+    )
+    last_segment_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_segment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    requests_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    estimated_input_tokens_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_incremental_enqueued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class MemoryExtractionJob(Base):
+    """Persistent, idempotent extraction work item claimed by the memory worker."""
+
+    __tablename__ = "memory_extraction_jobs"
+    __table_args__ = (
+        Index("ix_memory_extraction_jobs_ready", "status", "available_at", "created_at"),
+        Index(
+            "uq_memory_extraction_jobs_active_meeting",
+            "meeting_id", unique=True,
+            postgresql_where=text("status IN ('queued', 'processing')"),
+            sqlite_where=text("status IN ('queued', 'processing')"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    meeting_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("meetings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    job_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued", index=True)
+    dedupe_key: Mapped[str] = mapped_column(String(300), nullable=False, unique=True)
+    target_created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    target_segment_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=4)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    processed_segments: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    request_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    estimated_input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

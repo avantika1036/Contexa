@@ -28,10 +28,24 @@ class Settings(BaseSettings):
     xai_api_key: str | None = None
     xai_base_url: str | None = None
     memory_model: str = "openai/gpt-oss-120b"
-    # One source-grounded extraction run after the meeting ends; never call Groq per segment.
-    # `MEMORY_AUTO_EXTRACT` is retained only for old .env compatibility and no longer enables live extraction.
+    # Structured memory uses bounded incremental batches plus an optional final reconciliation pass.
+    # Calls are triggered by batch thresholds, never once per transcript segment.
+    # `MEMORY_AUTO_EXTRACT` is retained only for legacy .env compatibility; it does not enable live extraction.
     memory_auto_extract: bool = False
     memory_auto_extract_on_end: bool = True
+    # Incremental memory is extracted in batches, never once per transcript segment.
+    memory_incremental_enabled: bool = True
+    memory_incremental_min_segments: int = 12
+    memory_batch_segments: int = 20
+    memory_context_overlap_segments: int = 4
+    memory_max_requests_per_meeting: int = 24
+    memory_max_estimated_tokens_per_meeting: int = 60000
+    memory_max_estimated_tokens_per_request: int = 6000
+    memory_max_output_tokens: int = 1600
+    memory_job_max_attempts: int = 4
+    memory_job_lease_seconds: int = 180
+    memory_worker_poll_seconds: float = 2.0
+    memory_worker_enabled: bool = True
 
     # An active session with no transcript activity for this long is treated as abandoned
     # (for example after a crash) by POST /api/meetings/cleanup.

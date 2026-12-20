@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import logging
 import re
@@ -14,12 +15,20 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
 from app.database import engine, get_db, get_session_factory
-from app.models import Meeting, MemoryItem, TranscriptSegment
+from app.models import Meeting, MemoryItem, MemoryExtractionJob, MeetingMemoryCursor, TranscriptSegment
 from app.schemas import (
     MeetingCreate, MeetingRead, MemoryExtractionResponse, MemoryItemRead, TranscriptSegmentRead,
     MeetingQuestionRequest, MeetingQuestionResponse, AutoMeetingCreate, AutoMeetingResponse, MeetingIdentityUpgrade,
+    MemoryJobEnqueueResponse,
 )
-from app.memory_service import process_meeting_transcript_memory
+from app.memory_queue import (
+    enqueue_final_memory_job,
+    enqueue_incremental_memory_job,
+    enqueue_memory_job,
+    memory_worker_loop,
+    recover_stale_memory_jobs,
+    serialize_job,
+)
 from app.qa_service import answer_meeting_question as generate_meeting_answer
 from starlette.websockets import WebSocketState
 from app.speaker_segments import SpeakerIdentityMap, split_words_by_speaker
@@ -36,7 +45,7 @@ from websockets.exceptions import ConnectionClosed
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 MAX_AUDIO_CHUNK_BYTES = 2_000_000
-MEMORY_EXTRACTION_JOBS: dict[str, dict[str, object]] = {}
+MEMORY_WORKER_TASK: asyncio.Task[None] | None = None
 # Number of live WebSocket connections per meeting; cleanup never touches a connected meeting.
 ACTIVE_MEETING_CONNECTIONS: dict[str, int] = {}
 # Number of active upstream audio/transcription streams per meeting. A WebSocket can
@@ -260,12 +269,21 @@ def _memory_schema_ready(bind=engine) -> bool:
         return False
 
 
+def _memory_queue_schema_ready(bind=engine) -> bool:
+    try:
+        inspector = sqlalchemy_inspect(bind)
+        return inspector.has_table("memory_extraction_jobs") and inspector.has_table("meeting_memory_cursors")
+    except SQLAlchemyError:
+        logger.exception("Could not inspect the persistent memory queue schema")
+        return False
+
+
 def _memory_migration_message() -> str:
     return (
-        "The structured-memory database schema is missing or outdated (the memory_items "
-        "table or one of its columns, such as decision_state, is unavailable). From "
+        "The structured-memory schema is missing or outdated. From "
         "C:/Work/Contexa/backend run `python -m alembic upgrade head`, then restart FastAPI. "
-        "Existing meetings and transcripts are preserved; do not reset the database volume."
+        "This adds the persistent memory queue and cursor tables without deleting meetings, "
+        "transcripts or existing memory items. Do not reset the database volume."
     )
 
 
@@ -350,10 +368,41 @@ def _legacy_native_auto_candidates(db: Session, provider: str, incoming_title: s
             candidates.append(row)
     return candidates
 
+@asynccontextmanager
+async def app_lifespan(application: FastAPI):
+    global MEMORY_WORKER_TASK
+    if settings.memory_worker_enabled and MEMORY_WORKER_TASK is None:
+        factory_provider = application.dependency_overrides.get(get_session_factory, get_session_factory)
+        session_factory = factory_provider()
+        try:
+            recover_stale_memory_jobs(session_factory)
+        except Exception:
+            logger.exception("Could not recover stale meeting-memory jobs during startup")
+        MEMORY_WORKER_TASK = asyncio.create_task(
+            memory_worker_loop(
+                session_factory,
+                worker_id=f"contexa-memory-{id(application)}",
+            ),
+            name="contexa-memory-worker",
+        )
+    try:
+        yield
+    finally:
+        task = MEMORY_WORKER_TASK
+        MEMORY_WORKER_TASK = None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+
 app = FastAPI(
     title=settings.app_name,
     version="0.3.0",
     description="Real-time meeting context and memory API.",
+    lifespan=app_lifespan,
 )
 
 app.add_middleware(
@@ -403,11 +452,13 @@ def _resume_offset_seconds(session_factory: sessionmaker[Session], meeting_id: s
 
 def _delete_meeting_records(db: Session, meeting_id: str) -> None:
     """Delete a meeting and its dependent rows explicitly (does not rely on FK cascade support)."""
+    if _memory_queue_schema_ready(db.get_bind()):
+        db.execute(delete(MemoryExtractionJob).where(MemoryExtractionJob.meeting_id == meeting_id))
+        db.execute(delete(MeetingMemoryCursor).where(MeetingMemoryCursor.meeting_id == meeting_id))
     db.execute(delete(MemoryItem).where(MemoryItem.meeting_id == meeting_id))
     db.execute(delete(TranscriptSegment).where(TranscriptSegment.meeting_id == meeting_id))
     db.execute(delete(Meeting).where(Meeting.id == meeting_id))
     db.commit()
-    MEMORY_EXTRACTION_JOBS.pop(meeting_id, None)
 
 
 def _legacy_auto_meet_candidates(db: Session) -> list[Meeting]:
@@ -503,6 +554,11 @@ def _merge_legacy_auto_meet_into(legacy: Meeting, canonical: Meeting, db: Sessio
 
     legacy_items = list(db.scalars(select(MemoryItem).where(MemoryItem.meeting_id == legacy.id)).all())
     canonical_items = list(db.scalars(select(MemoryItem).where(MemoryItem.meeting_id == canonical.id)).all())
+    # A merge changes the transcript identity/range. Supersede old queue state and
+    # rebuild the cursor from the canonical transcript; MemoryItem upserts are idempotent.
+    if _memory_queue_schema_ready(db.get_bind()):
+        db.execute(delete(MemoryExtractionJob).where(MemoryExtractionJob.meeting_id.in_([legacy.id, canonical.id])))
+        db.execute(delete(MeetingMemoryCursor).where(MeetingMemoryCursor.meeting_id.in_([legacy.id, canonical.id])))
     for item in canonical_items:
         if canonical_offset:
             item.start_seconds = float(item.start_seconds) + canonical_offset
@@ -531,20 +587,19 @@ def _finish_active_meeting(
     background_tasks: BackgroundTasks,
     session_factory: sessionmaker[Session],
 ) -> None:
-    """Mark an open meeting ended and queue the one end-of-meeting memory extraction."""
+    """End the meeting and durably enqueue final reconciliation after transcript flush."""
     meeting.status = "ended"
     meeting.ended_at = datetime.now(timezone.utc)
     meeting.suspended_at = None
     db.commit()
     db.refresh(meeting)
-    # BackgroundTasks starts only after the ended state is committed. No Groq calls happen
-    # while the meeting is live; one short meeting is usually one provider request.
     if settings.memory_auto_extract_on_end:
-        MEMORY_EXTRACTION_JOBS[meeting.id] = {
-            "meeting_id": meeting.id, "status": "queued", "item_count": 0,
-            "message": "Meeting ended. Structured memory extraction is queued.",
-        }
-        background_tasks.add_task(_extract_memory_after_meeting_end, meeting.id, session_factory)
+        if not _memory_schema_ready(db.get_bind()) or not _memory_queue_schema_ready(db.get_bind()):
+            logger.error("Cannot queue final meeting memory: %s", _memory_migration_message())
+            return
+        job = enqueue_final_memory_job(session_factory, meeting.id)
+        if job is not None:
+            logger.info("Final meeting memory queued: meeting_id=%s job_id=%s", meeting.id, job.get("id"))
 
 
 @app.post("/api/meetings", response_model=MeetingRead, status_code=201, tags=["meetings"])
@@ -841,69 +896,6 @@ def get_meeting(meeting_id: str, db: Session = Depends(get_db)) -> Meeting:
     return meeting
 
 
-async def _extract_memory_after_meeting_end(
-    meeting_id: str,
-    session_factory: sessionmaker[Session],
-) -> None:
-    """Run one batched extraction after capture stops and the transcript is flushed."""
-    job: dict[str, object] = {"meeting_id": meeting_id, "status": "processing", "message": "Extracting structured memory from the completed transcript."}
-    MEMORY_EXTRACTION_JOBS[meeting_id] = job
-
-    if not settings.memory_auto_extract_on_end:
-        MEMORY_EXTRACTION_JOBS[meeting_id] = {
-            "meeting_id": meeting_id, "status": "skipped", "item_count": 0,
-            "message": "Automatic extraction is disabled. Use the Memory panel's extract action if needed.",
-        }
-        return
-    api_key = settings.memory_api_key
-    if not api_key:
-        MEMORY_EXTRACTION_JOBS[meeting_id] = {
-            "meeting_id": meeting_id, "status": "failed", "item_count": 0,
-            "message": "Add GROQ_API_KEY to the repository-root .env file and restart FastAPI.",
-        }
-        logger.warning("Skipping end-of-meeting memory extraction for %s: Groq API key is not configured", meeting_id)
-        return
-    if not _memory_schema_ready():
-        MEMORY_EXTRACTION_JOBS[meeting_id] = {
-            "meeting_id": meeting_id, "status": "failed", "item_count": 0,
-            "message": _memory_migration_message(),
-        }
-        logger.error("Skipping end-of-meeting memory extraction for %s: %s", meeting_id, _memory_migration_message())
-        return
-
-    try:
-        result = await process_meeting_transcript_memory(
-            session_factory,
-            meeting_id,
-            api_key=api_key,
-            model=settings.memory_model,
-            base_url=settings.memory_base_url,
-        )
-        items = result.get("items", [])
-        processed_segments = int(result.get("processed_segments", 0))
-        message = (
-            f"Memory extraction complete: {len(items)} item(s) from {processed_segments} transcript segment(s)."
-            if processed_segments else "No transcript segments were saved for this meeting, so no Groq request was made."
-        )
-        MEMORY_EXTRACTION_JOBS[meeting_id] = {
-            "meeting_id": meeting_id,
-            "status": "succeeded" if processed_segments else "skipped",
-            "processed_segments": processed_segments,
-            "item_count": len(items),
-            "message": message,
-        }
-        logger.info(
-            "End-of-meeting memory extraction finished: meeting_id=%s processed_segments=%s saved_items=%s",
-            meeting_id, processed_segments, len(items),
-        )
-    except Exception:
-        logger.exception("End-of-meeting memory extraction failed for %s", meeting_id)
-        MEMORY_EXTRACTION_JOBS[meeting_id] = {
-            "meeting_id": meeting_id, "status": "failed", "item_count": 0,
-            "message": "Automatic memory extraction failed. Check the Groq API key, model, account limits, database schema, and backend log.",
-        }
-
-
 @app.post(
     "/api/meetings/{meeting_id}/end",
     response_model=MeetingRead,
@@ -1040,31 +1032,42 @@ def list_transcript_segments(
 @app.get("/api/memory/status", tags=["memory"])
 def memory_status() -> dict[str, object]:
     provider_configured = bool(settings.memory_api_key)
-    schema_ready = _memory_schema_ready()
+    schema_ready = _memory_schema_ready() and _memory_queue_schema_ready()
     configured = provider_configured and schema_ready
     if not provider_configured:
-        message = "Add GROQ_API_KEY to the repository-root .env file and restart FastAPI."
+        message = "Add GROQ_API_KEY to the repository-root .env file and restart FastAPI. Queued work will be retained."
     elif not schema_ready:
         message = _memory_migration_message()
-    elif not settings.memory_auto_extract_on_end:
+    elif settings.memory_incremental_enabled and not settings.memory_auto_extract_on_end:
         message = (
-            "Structured memory is configured in manual mode. No Groq requests are made during live capture. "
-            "Use 'Extract saved transcript' only when you explicitly need an early extraction."
+            "Incremental structured memory is enabled during meetings. Final meeting-end reconciliation "
+            "is disabled; use Extract memory now to queue a final pass."
         )
+    elif not settings.memory_auto_extract_on_end and not settings.memory_incremental_enabled:
+        message = "Structured memory is configured in manual-only mode. Use Extract memory now when needed."
     else:
         message = (
-            "Structured memory is ready. Extraction runs automatically after the meeting ends; "
-            "no Groq requests are made while the meeting is live. Short meetings usually need one request."
+            "Structured memory is ready. New transcript segments are processed in bounded batches; "
+            "final reconciliation is queued after the meeting ends. Jobs and cursors survive API restarts."
         )
     return {
         "provider": settings.memory_provider,
         "configured": configured,
         "provider_configured": provider_configured,
         "schema_ready": schema_ready,
+        "queue_ready": _memory_queue_schema_ready(),
+        "incremental_extraction": bool(configured and settings.memory_incremental_enabled),
         "model": settings.memory_model,
         "base_url": settings.memory_base_url,
         "automatic_extraction": bool(configured and settings.memory_auto_extract_on_end),
-        "extraction_timing": "meeting_end" if settings.memory_auto_extract_on_end else "manual",
+        "extraction_timing": (
+            "incremental_and_meeting_end" if settings.memory_incremental_enabled and settings.memory_auto_extract_on_end
+            else "incremental" if settings.memory_incremental_enabled
+            else "meeting_end" if settings.memory_auto_extract_on_end
+            else "manual"
+        ),
+        "max_requests_per_meeting": settings.memory_max_requests_per_meeting,
+        "max_estimated_tokens_per_meeting": settings.memory_max_estimated_tokens_per_meeting,
         "message": message,
     }
 
@@ -1159,18 +1162,42 @@ def meeting_memory_extraction_status(
     meeting = db.get(Meeting, meeting_id)
     if meeting is None:
         raise HTTPException(status_code=404, detail="Meeting session not found.")
-    existing = MEMORY_EXTRACTION_JOBS.get(meeting_id)
-    if existing is not None:
-        return dict(existing)
+    latest = db.scalar(
+        select(MemoryExtractionJob)
+        .where(MemoryExtractionJob.meeting_id == meeting_id)
+        .order_by(MemoryExtractionJob.created_at.desc(), MemoryExtractionJob.id.desc())
+        .limit(1)
+    ) if _memory_queue_schema_ready(db.get_bind()) else None
+    cursor = db.get(MeetingMemoryCursor, meeting_id) if _memory_queue_schema_ready(db.get_bind()) else None
+    if latest is not None:
+        return {
+            **serialize_job(latest),
+            "meeting_id": meeting_id,
+            "item_count": int(db.scalar(select(func.count()).select_from(MemoryItem).where(MemoryItem.meeting_id == meeting_id)) or 0),
+            "automatic_extraction": bool(settings.memory_auto_extract_on_end),
+            "cursor_segment_id": cursor.last_segment_id if cursor else None,
+            "requests_used": cursor.requests_used if cursor else 0,
+            "estimated_input_tokens_used": cursor.estimated_input_tokens_used if cursor else 0,
+            "message": (
+                latest.last_error if latest.status == "dead" and latest.last_error
+                else "Meeting memory is processing in the background." if latest.status in {"queued", "processing"}
+                else f"Memory extraction {latest.status}."
+            ),
+        }
     return {
         "meeting_id": meeting_id,
         "status": "not_started",
         "item_count": 0,
         "automatic_extraction": bool(settings.memory_auto_extract_on_end),
+        "incremental_extraction": bool(settings.memory_incremental_enabled),
         "message": (
-            "Memory extraction will start automatically when the meeting ends."
+            "Transcript segments are accumulated for bounded batch processing while the meeting is active; final extraction is queued when the meeting ends."
+            if meeting.status == "active" and settings.memory_incremental_enabled and settings.memory_auto_extract_on_end
+            else "Transcript segments are accumulated and processed in batches while the meeting is active."
+            if meeting.status == "active" and settings.memory_incremental_enabled
+            else "Final memory extraction will be queued when the meeting ends."
             if meeting.status == "active" and settings.memory_auto_extract_on_end
-            else "No automatic memory extraction job has run for this meeting yet."
+            else "No memory extraction job has been queued yet."
         ),
     }
 
@@ -1207,10 +1234,11 @@ def list_meeting_memory(
 
 @app.post(
     "/api/meetings/{meeting_id}/memory/extract",
-    response_model=MemoryExtractionResponse,
+    response_model=MemoryJobEnqueueResponse,
+    status_code=202,
     tags=["memory"],
 )
-async def extract_meeting_memory(
+def extract_meeting_memory(
     meeting_id: str,
     db: Session = Depends(get_db),
     session_factory: sessionmaker[Session] = Depends(get_session_factory),
@@ -1218,37 +1246,27 @@ async def extract_meeting_memory(
     meeting = db.get(Meeting, meeting_id)
     if meeting is None:
         raise HTTPException(status_code=404, detail="Meeting session not found.")
-    if not _memory_schema_ready(db.get_bind()):
+    if not _memory_schema_ready(db.get_bind()) or not _memory_queue_schema_ready(db.get_bind()):
         raise HTTPException(status_code=503, detail=_memory_migration_message())
-    # Do not hold the request's database connection open while the LLM provider runs.
-    db.close()
-    api_key = settings.memory_api_key
-    if not api_key:
+    if not settings.memory_api_key:
         raise HTTPException(
             status_code=503,
             detail="Structured memory extraction is not configured. Add GROQ_API_KEY to the repository-root .env file and restart FastAPI.",
         )
-
-    try:
-        result = await process_meeting_transcript_memory(
-            session_factory,
-            meeting_id,
-            api_key=api_key,
-            model=settings.memory_model,
-            base_url=settings.memory_base_url,
-        )
-    except Exception as exc:
-        logger.exception("Manual memory extraction failed for meeting %s", meeting_id)
-        raise HTTPException(
-            status_code=502,
-            detail="The structured-memory provider failed. Check the server log and API configuration.",
-        ) from exc
-
+    job_type = "final" if meeting.status == "ended" and settings.memory_auto_extract_on_end else "manual"
+    job = enqueue_memory_job(session_factory, meeting_id, job_type, force=True)
+    if job is None:
+        return {
+            "meeting_id": meeting_id,
+            "job_id": None,
+            "status": "skipped",
+            "message": "There are no unprocessed transcript segments to extract.",
+        }
     return {
         "meeting_id": meeting_id,
-        "processed_segments": int(result["processed_segments"]),
-        "item_count": len(result["items"]),
-        "items": result["items"],
+        "job_id": str(job["id"]),
+        "status": str(job["status"]),
+        "message": "Memory extraction has been added to the persistent queue.",
     }
 
 
@@ -1392,6 +1410,17 @@ def _persist_final_segment(
         session.add(segment)
         session.commit()
         session.refresh(segment)
+        meeting_status = meeting.status
+        if _memory_queue_schema_ready(session.get_bind()):
+            try:
+                # A late final Deepgram result can arrive just after the end request.
+                # Re-enqueue final reconciliation regardless of the live batch threshold.
+                if meeting_status == "ended" and settings.memory_auto_extract_on_end:
+                    enqueue_final_memory_job(session_factory, meeting_id)
+                elif meeting_status != "ended" and settings.memory_incremental_enabled:
+                    enqueue_incremental_memory_job(session_factory, meeting_id)
+            except Exception:
+                logger.exception("Could not enqueue structured memory for meeting %s", meeting_id)
         return {
             "id": segment.id,
             "meeting_id": segment.meeting_id,
@@ -1683,8 +1712,8 @@ async def meeting_websocket(
     audio_chunk_count = 0
     pending_audio_chunk_metadata: dict[str, object] | None = None
     chunk_interval_ms = 1000.0
-    # Cost control: Groq is never called from this WebSocket. Extraction runs once
-    # after the meeting is ended and the final transcript has been flushed.
+    # The WebSocket only persists finalized transcript segments and enqueues bounded
+    # work. Groq calls are performed by the separate durable memory worker, never inline.
 
     async def send_to_browser(payload: dict[str, object]) -> None:
         async with send_lock:

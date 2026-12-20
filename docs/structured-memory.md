@@ -3,28 +3,56 @@
 ## How it works
 
 1. Deepgram Nova-3 Multi streams interim and finalized transcript segments to the browser and backend.
-2. Final transcript segments are saved to PostgreSQL before memory processing.
-3. Live recording/transcription never triggers Groq calls per segment. By default, Contexa extracts structured memory once after the meeting ends, using the saved transcript in chunks of up to 30 segments with a 4-segment overlap. The Memory panel can still trigger an early manual extraction; the provider key is never placed in frontend code. Set `MEMORY_AUTO_EXTRACT_ON_END=false` for manual-only mode. The legacy `MEMORY_AUTO_EXTRACT` flag no longer enables live extraction.
-4. A schema-constrained model extracts topics, facts, entities, proposals, arguments, questions, open questions, decisions, action items, events, and explicitly named people.
-5. Each candidate must cite supplied transcript segment IDs and a verbatim evidence quote. Candidates whose provenance is invalid are not persisted.
-6. Candidates are upserted by meeting, category, and normalized title. Repeated items merge their source segment IDs and time ranges.
-7. Saved items are sent to the frontend and are also available through REST.
+2. Final transcript segments are persisted to PostgreSQL before memory processing. Interim results are not sent to the memory extractor.
+3. When at least `MEMORY_INCREMENTAL_MIN_SEGMENTS` unprocessed finalized segments accumulate (12 by default), Contexa enqueues or coalesces one incremental job. It does not make a Groq request for every transcript segment.
+4. A persistent worker processes bounded batches using a per-meeting cursor. Each request includes up to `MEMORY_BATCH_SEGMENTS` new segments (20 by default) plus up to `MEMORY_CONTEXT_OVERLAP_SEGMENTS` previous segments (4 by default) for continuity.
+5. When the meeting ends, Contexa enqueues a final reconciliation job that advances the same cursor through the final saved transcript range.
+6. A schema-constrained model extracts topics, facts, entities, proposals, arguments, questions, open questions, decisions, action items, events and explicitly named people.
+7. Each candidate must cite supplied transcript segment IDs and a verbatim evidence quote. Candidates whose provenance is invalid are not persisted.
+8. Candidates are upserted by meeting, category and normalized title. Repeated items merge source segment IDs and time ranges; decision state only advances when supported by evidence.
+9. Saved memory items are returned to the frontend and are also available through REST. The original transcript remains the source of truth.
 
 ## Configuration
 
-Preferred configuration for Groq is in the repository-root `.env` file:
+Preferred configuration for Groq is in the repository-root `.env` file. Never commit the actual `.env` file or expose the API key to frontend code.
 
 ```dotenv
 GROQ_API_KEY=your_groq_api_key
 GROQ_BASE_URL=https://api.groq.com/openai/v1
 MEMORY_MODEL=openai/gpt-oss-120b
+
+# Live incremental batches and final meeting-end reconciliation
+MEMORY_INCREMENTAL_ENABLED=true
+MEMORY_INCREMENTAL_MIN_SEGMENTS=12
+MEMORY_BATCH_SEGMENTS=20
+MEMORY_CONTEXT_OVERLAP_SEGMENTS=4
 MEMORY_AUTO_EXTRACT_ON_END=true
-MEMORY_AUTO_EXTRACT=false  # legacy: no live extraction
+
+# Per-meeting spend guardrails (input tokens are conservative estimates)
+MEMORY_MAX_REQUESTS_PER_MEETING=24
+MEMORY_MAX_ESTIMATED_TOKENS_PER_MEETING=60000
+MEMORY_MAX_ESTIMATED_TOKENS_PER_REQUEST=6000
+MEMORY_MAX_OUTPUT_TOKENS=1600
+
+# Persistent worker behavior
+MEMORY_JOB_MAX_ATTEMPTS=4
+MEMORY_JOB_LEASE_SECONDS=180
+MEMORY_WORKER_POLL_SECONDS=2.0
+MEMORY_WORKER_ENABLED=true
+
+# Legacy compatibility only; does not enable per-segment extraction
+MEMORY_AUTO_EXTRACT=false
 ```
 
-The previous patch's `XAI_API_KEY` and `XAI_BASE_URL` names remain supported for compatibility. If you keep using those names with a Groq key, set `XAI_BASE_URL=https://api.groq.com/openai/v1` and choose a Groq model such as `openai/gpt-oss-120b`. Groq's OpenAI-compatible endpoint has been confirmed to return HTTP 200 in the user's supplied log; the reported failure happened afterward during database persistence, not at API authentication.
+- Set `MEMORY_INCREMENTAL_ENABLED=false` to disable live batch extraction.
+- Set `MEMORY_AUTO_EXTRACT_ON_END=false` to disable the final meeting-end reconciliation pass.
+- Set both to `false` for manual-only mode. The Memory panel's explicit extraction action still enqueues a durable job.
+- Set `MEMORY_WORKER_ENABLED=false` only when deliberately running an external worker; queued jobs remain persisted.
+- Increasing batch sizes or budgets can increase provider usage. Token counts are estimates, not actual provider usage values.
 
-This is separate from `DEEPGRAM_API_KEY`, which is used for speech-to-text. The Groq API is usage-based and a key does not imply unlimited free API calls; check your Groq account's current free/developer tier and rate limits before processing long meetings.
+The previous `XAI_API_KEY` and `XAI_BASE_URL` names remain supported for compatibility. If using those names with a Groq key, set `XAI_BASE_URL=https://api.groq.com/openai/v1`. When `GROQ_API_KEY` is configured, it takes precedence over the compatibility aliases.
+
+This is separate from `DEEPGRAM_API_KEY`, which is used for speech-to-text. Groq usage is subject to the current account's rate limits and billing rules; check the provider account before processing long meetings.
 
 For multilingual transcription, set:
 
@@ -35,41 +63,59 @@ DEEPGRAM_LANGUAGE=multi
 DEEPGRAM_LANGUAGE_HINTS=en,hi
 ```
 
-The hints only bias language detection and do not restrict the model to those languages. Leave the hint blank for unattended multi-language auto-detection.
+Language hints bias language detection and do not restrict the model to those languages.
 
-## Database schema readiness
+## Persistent queue and cursor
 
-Automatic extraction is disabled if `memory_items` is missing. This prevents Contexa from sending transcript batches to Groq that it cannot save. The memory status endpoint reports this separately from provider configuration and gives a migration instruction.
+Phase 5.1 adds two tables through Alembic revision `20261220_0008`:
 
-From `backend/`, first inspect the current revision:
+- `memory_extraction_jobs` stores job type, status, dedupe key, transcript high-water mark, retry count, lease owner, next eligible time, and processing/budget counters.
+- `meeting_memory_cursors` stores the last successfully processed transcript segment and per-meeting request/token reservations.
+
+Only one active job per meeting is permitted. Repeated incremental, final or manual triggers are coalesced into that job and its target boundary is advanced. The queue uses a PostgreSQL partial unique index and `FOR UPDATE SKIP LOCKED` to protect claims. The default app lifespan starts one worker task per FastAPI process.
+
+A job advances its cursor only after extracted candidates have passed evidence validation and are committed to `memory_items`. If a process fails between the memory commit and cursor commit, the same batch can be requested again; `MemoryItem` upserts are idempotent. External provider calls are therefore at-least-once across this narrow crash window, not exactly-once for billing.
+
+Jobs reserve their estimated input budget before a provider request. This is conservative: a request that fails after reservation still consumes the local budget counter. The estimate uses serialized UTF-8 context size as a proxy and is not an exact tokenizer result. Output tokens are capped separately.
+
+Leases are renewed while a worker is processing a job. On graceful API shutdown, the claimed job is returned to the queue. After a crash, another worker periodically requeues expired leases; retries use bounded exponential backoff and jobs become `dead` after `MEMORY_JOB_MAX_ATTEMPTS` attempts. If `GROQ_API_KEY` is missing, jobs stay queued and the worker does not call the provider.
+
+## Database migration
+
+From `backend/`, inspect the current revision:
 
 ```powershell
 python -m alembic current
 ```
 
-If the database is already at `20261029_0002` or `20261029_0003`, apply pending migrations:
+Apply additive migrations:
 
 ```powershell
 python -m alembic upgrade head
 ```
 
-If no revision is shown but `meetings` and `transcript_segments` already exist, follow the **Existing local database migration note** in the repository-root README. Do not stamp a fresh database, and do not drop your Postgres volume or delete meeting data. The current table-missing error is fixed by applying the existing `20261029_0003_create_memory_items` and `20261029_0004_add_decision_state` migrations to the correct database.
+Do not drop the PostgreSQL volume, delete meeting data, or stamp an existing database to head to bypass missing migrations. If the database has an unknown or partially migrated history, inspect the revision first and resolve it without resetting the data.
 
 ## API endpoints
 
-- `GET /api/memory/status` reports provider configuration and whether the schema is ready.
+- `GET /api/memory/status` reports provider configuration, queue/schema readiness, extraction timing and budget limits.
 - `GET /api/meetings/{meeting_id}/memory` returns saved items for one meeting.
 - `GET /api/meetings/{meeting_id}/memory?item_type=decision` filters by category.
-- `POST /api/meetings/{meeting_id}/memory/extract` explicitly extracts memory from an existing saved transcript, in bounded overlapping chunks.
+- `GET /api/meetings/{meeting_id}/memory/status` reports the latest durable job, processing state, cursor and budget usage.
+- `POST /api/meetings/{meeting_id}/memory/extract` enqueues an asynchronous extraction request and returns HTTP `202` with a job ID; poll the status endpoint for completion.
 
 ## Memory types and decision progression
 
-The project specification includes `TRANSCRIPT`, `FACT`, `TOPIC`, `ENTITY`, `PROPOSAL`, `ARGUMENT`, `QUESTION`, `OPEN_QUESTION`, `DECISION`, `ACTION_ITEM`, and `EVENT`. Literal transcript stays in `transcript_segments`; derived memory item types are `fact`, `topic`, `entity`, `proposal`, `argument`, `question`, `open_question`, `decision`, `action_item`, `event`, and `person`.
+Derived memory item types are `fact`, `topic`, `entity`, `proposal`, `argument`, `question`, `open_question`, `decision`, `action_item`, `event` and `person`. The literal transcript remains in `transcript_segments`.
 
-Decision records have a separate `decision_state`: `proposed` → `discussing` → `tentative` → `decided`. State only advances when supported by evidence and never regresses because a stale extraction is processed. The model is instructed to preserve the original language of transcript evidence in memory titles/content rather than translating everything to English.
+Decision records have a separate `decision_state`: `proposed` → `discussing` → `tentative` → `decided`. State only advances when supported by evidence and never regresses because a stale extraction is processed. The extractor should preserve the language(s) used in the transcript evidence rather than translating everything to English.
 
-## Limitations
+## Operational limitations
 
-- Extracted candidates can be wrong or incomplete; source quotes and timestamps make them auditable but do not guarantee correctness.
-- Memory extraction runs after the meeting ends by default. There are no per-segment Groq calls while the meeting is live. A short meeting typically needs one request; very long meetings are processed in bounded overlapping chunks.
-- Grounded Q&A, vector-similarity retrieval, and generated catch-up narratives are not implemented by this milestone.
+- Extracted candidates can be wrong or incomplete. Source quotes and timestamps make them auditable but do not guarantee correctness.
+- The cursor and queue are persistent, but provider delivery is at-least-once across a crash between provider acceptance and database commit. Idempotent persistence prevents duplicate `MemoryItem` records; it cannot guarantee zero duplicate external API charges in that edge case.
+- Input-token budgeting is approximate and conservative. It does not replace provider-reported usage or account-level billing controls.
+- The worker is designed around one active job per meeting, with PostgreSQL-safe claims for multiple workers. Production multi-instance load testing is still part of Phase 7.
+- Grounded Q&A remains keyword-based; pgvector retrieval and catch-up narratives are Phase 6 work.
+
+See [phase5-memory-architecture.md](phase5-memory-architecture.md) for the implementation decisions and remaining Phase 5 milestones.
