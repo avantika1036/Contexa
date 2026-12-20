@@ -55,3 +55,31 @@ code-mixing is still not good enough, add Sarvam as an optional provider for the
 channel only** (you are one speaker, so diarization is not needed) and keep Deepgram for the
 meeting-audio channel. Measure first: record the same 3-5 minute meeting segments and compare
 word accuracy and delay for both before building a provider switch.
+
+
+## Phase 4 implementation notes
+
+Contexa uses one Deepgram streaming connection per active audio stream. Final provider results
+are split into continuous speaker runs using word-level speaker labels. One-word speaker turns
+are preserved by default because short acknowledgements can be genuine turns; optional
+`min_run_words` smoothing is available to tests/callers but must not be enabled globally without
+reviewing real multi-speaker examples. A speaker label is a diarization hypothesis, not a verified
+real-world identity.
+
+For split-source stereo streams, `audio_channel=0` identifies meeting-side audio and
+`audio_channel=1` identifies the local microphone. The UI labels channel 1 as "You · microphone"
+and labels channel 0 using Deepgram's speaker index. Speaker indices are treated as scoped to
+their audio channel; they are not joined across channels. If the provider does not return a
+valid channel index, Contexa keeps the source as unknown instead of guessing.
+
+Segment and word-level timestamps use the same meeting-relative clock. Contexa maps provider
+word offsets through the VAD-gap timeline and the resumed-session offset before persisting
+them. This keeps word evidence aligned with transcript segment times across silence suppression
+and audio-stream restarts.
+
+The capture panel exposes Electron's forwarded/silence-suppressed frame counts, queue backlog,
+and dropped milliseconds for the microphone and meeting channels. The Transcript tab also shows
+content-free Deepgram result diagnostics (estimated result latency, chunks/bytes received, word
+and speaker counts, and restored silence gaps). These measurements help locate buffering and
+provider-delay problems; they are not a substitute for measured word error rate or ground-truth
+speaker attribution. Raw transcript text is not written to the diagnostic log lines.

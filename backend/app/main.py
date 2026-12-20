@@ -71,31 +71,75 @@ class AudioTimeline:
         self.stream_seconds = 0.0
         # Each tuple is (compressed stream second at which the gap begins, omitted wall seconds).
         self.gaps: list[tuple[float, float]] = []
+        self.chunk_count = 0
+        self.byte_count = 0
+        self.suppressed_gap_count = 0
+        self.suppressed_gap_seconds = 0.0
 
     def record_chunk(self, byte_length: int) -> None:
-        if not self.raw_pcm or byte_length <= 0:
+        if byte_length <= 0:
             return
         now = time.monotonic()
+        self.chunk_count += 1
+        self.byte_count += byte_length
+        if not self.raw_pcm:
+            self.last_chunk_at = now
+            return
+
         duration = byte_length / (2 * self.channels * self.sample_rate)
         if self.last_chunk_at is None:
             initial_wait = max(0.0, now - self.started_at)
             if initial_wait > 0.12:
                 self.gaps.append((0.0, initial_wait))
+                self.suppressed_gap_count += 1
+                self.suppressed_gap_seconds += initial_wait
         else:
             elapsed = max(0.0, now - self.last_chunk_at)
             omitted = elapsed - self.last_chunk_duration
-            # Ignore ordinary scheduling jitter; VAD pauses are generally far longer.
+            # Long gaps are expected when the desktop silence gate pauses forwarding.
+            # Track them separately from queue overflows, which are counted by Electron.
             if omitted > 0.20:
                 self.gaps.append((self.stream_seconds, omitted))
+                self.suppressed_gap_count += 1
+                self.suppressed_gap_seconds += omitted
         self.last_chunk_at = now
         self.last_chunk_duration = duration
         self.stream_seconds += duration
 
-    def map_time(self, stream_seconds: float) -> float:
+    def map_time(self, stream_seconds: float, *, include_boundary_gaps: bool = True) -> float:
         if not self.raw_pcm:
             return max(0.0, stream_seconds) + self.base_offset
-        offset = sum(gap for stream_anchor, gap in self.gaps if stream_anchor <= stream_seconds)
+        # A gap is inserted between the previous chunk's end and the next chunk's
+        # start at the same compressed stream offset. Starts belong after that gap;
+        # ends belong before it. This avoids stretching the previous speaker turn
+        # across a long silence when the two word boundaries share an offset.
+        if include_boundary_gaps:
+            offset = sum(gap for anchor, gap in self.gaps if anchor <= stream_seconds)
+        else:
+            offset = sum(gap for anchor, gap in self.gaps if anchor < stream_seconds)
         return max(0.0, stream_seconds + offset) + self.base_offset
+
+    def diagnostics(self, stream_end_seconds: float) -> dict[str, object]:
+        """Return content-free stream health metrics for the UI and backend logs."""
+        now = time.monotonic()
+        mapped_stream_end = max(0.0, self.map_time(stream_end_seconds, include_boundary_gaps=False) - self.base_offset)
+        expected_audio_end_at = self.started_at + mapped_stream_end
+        last_audio_age_ms = (
+            max(0, round((now - self.last_chunk_at) * 1000))
+            if self.last_chunk_at is not None else None
+        )
+        return {
+            "provider": "deepgram",
+            "result_latency_ms": max(0, round((now - expected_audio_end_at) * 1000)),
+            "audio_chunks_received": self.chunk_count,
+            "audio_bytes_received": self.byte_count,
+            "audio_channels": self.channels,
+            "raw_pcm": self.raw_pcm,
+            "stream_audio_seconds": round(max(0.0, stream_end_seconds), 3),
+            "vad_gap_count": self.suppressed_gap_count,
+            "vad_gap_ms": round(self.suppressed_gap_seconds * 1000),
+            "last_audio_age_ms": last_audio_age_ms,
+        }
 
 
 async def _keep_deepgram_alive(
@@ -1114,6 +1158,53 @@ async def extract_meeting_memory(
     }
 
 
+def _map_words_to_meeting_timeline(
+    words: list[dict[str, object]],
+    audio_timeline: AudioTimeline,
+) -> list[dict[str, object]]:
+    """Copy provider word metadata while converting stream-relative times to meeting time.
+
+    Segment start/end values already pass through ``AudioTimeline.map_time``. Persisting
+    raw Deepgram word offsets alongside those absolute segment values made word-level
+    evidence drift after VAD-suppressed gaps or when capture resumed in an existing
+    meeting. Keep the original provider fields, changing only numeric timing fields.
+    """
+    mapped_words: list[dict[str, object]] = []
+    for word in words:
+        mapped = dict(word)
+        mapped_start: float | None = None
+        for key in ("start", "start_seconds"):
+            value = mapped.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                mapped_start = audio_timeline.map_time(float(value))
+                mapped[key] = mapped_start
+        mapped_end: float | None = None
+        for key in ("end", "end_seconds"):
+            value = mapped.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                mapped_end = audio_timeline.map_time(float(value), include_boundary_gaps=False)
+                if mapped_start is not None:
+                    mapped_end = max(mapped_start, mapped_end)
+                mapped[key] = mapped_end
+        mapped_words.append(mapped)
+    return mapped_words
+
+
+def _speaker_ids_from_words(words: list[dict[str, object]]) -> list[int]:
+    speaker_ids: list[int] = []
+    for word in words:
+        value = word.get("speaker")
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            speaker_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if speaker_id >= 0 and speaker_id not in speaker_ids:
+            speaker_ids.append(speaker_id)
+    return speaker_ids
+
+
 def _persist_final_segment(
     session_factory: sessionmaker[Session],
     meeting_id: str,
@@ -1215,13 +1306,18 @@ async def _read_deepgram_results(
             # to avoid paying for silence. Restore those gaps so transcript timestamps
             # still line up with the real meeting elapsed time.
             start_seconds = audio_timeline.map_time(stream_start_seconds)
-            end_seconds = max(start_seconds, audio_timeline.map_time(stream_start_seconds + duration))
+            end_seconds = max(
+                start_seconds,
+                audio_timeline.map_time(stream_start_seconds + duration, include_boundary_gaps=False),
+            )
             is_final = bool(result.get("is_final"))
             speech_final = bool(result.get("speech_final"))
             raw_words = alternative.get("words") or []
-            words = [word for word in raw_words if isinstance(word, dict)]
-            speaker_values = [word.get("speaker") for word in words if word.get("speaker") is not None]
-            speaker_id = int(speaker_values[0]) if speaker_values else None
+            provider_words = [word for word in raw_words if isinstance(word, dict)]
+            # Word offsets must use the same meeting-relative clock as their segment.
+            words = _map_words_to_meeting_timeline(provider_words, audio_timeline)
+            speaker_ids = _speaker_ids_from_words(words)
+            speaker_id = speaker_ids[0] if speaker_ids else None
             # Deepgram returns [channel_number, total_channels]. Persist the channel only
             # for split-channel audio, where channel 0 is meeting playback and channel 1
             # is the local microphone. A mono mixed stream has no trustworthy source label.
@@ -1236,11 +1332,26 @@ async def _read_deepgram_results(
                     audio_channel = None
             confidence_value = alternative.get("confidence")
             confidence = float(confidence_value) if isinstance(confidence_value, (int, float)) else None
+            stream_end_seconds = stream_start_seconds + duration
+            diagnostics = audio_timeline.diagnostics(stream_end_seconds)
+            diagnostics.update({
+                "result_kind": "final" if is_final else "interim",
+                "word_count": len(words),
+                "speaker_count": len(speaker_ids),
+                "audio_channel": audio_channel,
+            })
 
             if is_final:
                 logger.info(
                     "Deepgram final transcript received: meeting_id=%s speech_final=%s chars=%d languages=%s",
                     meeting_id, speech_final, len(transcript), alternative.get("languages") or [],
+                )
+                logger.info(
+                    "Transcription diagnostics: meeting_id=%s latency_ms=%s chunks=%s bytes=%s channel=%s words=%s speakers=%s vad_gaps=%s vad_gap_ms=%s last_audio_age_ms=%s",
+                    meeting_id, diagnostics["result_latency_ms"], diagnostics["audio_chunks_received"],
+                    diagnostics["audio_bytes_received"], audio_channel, diagnostics["word_count"],
+                    diagnostics["speaker_count"], diagnostics["vad_gap_count"],
+                    diagnostics["vad_gap_ms"], diagnostics["last_audio_age_ms"],
                 )
             else:
                 # Interim hypotheses are sent about once per second. Log only a
@@ -1261,8 +1372,9 @@ async def _read_deepgram_results(
                 if len(runs) > 1:
                     pieces = []
                     for run in runs:
-                        piece_start = audio_timeline.map_time(run.start) if run.start is not None else start_seconds
-                        piece_end = audio_timeline.map_time(run.end) if run.end is not None else end_seconds
+                        # ``words`` have already been shifted to the meeting timeline.
+                        piece_start = run.start if run.start is not None else start_seconds
+                        piece_end = run.end if run.end is not None else end_seconds
                         pieces.append({
                             "text": run.text,
                             "start": max(start_seconds, piece_start),
@@ -1298,11 +1410,13 @@ async def _read_deepgram_results(
                         "segment": segment,
                         "is_final": True,
                         "speech_final": speech_final,
+                        "diagnostics": diagnostics,
                     })
                 continue
 
-            # Interim results are transient; label them with the most recent speaker.
-            interim_speaker = int(speaker_values[-1]) if speaker_values else None
+            # A mixed-speaker interim hypothesis must not be attributed wholesale to
+            # whichever speaker happened to produce the final word in the hypothesis.
+            interim_speaker = speaker_ids[0] if len(speaker_ids) == 1 else None
             segment = {
                 "id": f"interim-{start_seconds:.3f}",
                 "meeting_id": meeting_id,
@@ -1321,6 +1435,7 @@ async def _read_deepgram_results(
                 "segment": segment,
                 "is_final": False,
                 "speech_final": speech_final,
+                "diagnostics": diagnostics,
             })
 
     except ConnectionClosed as exc:

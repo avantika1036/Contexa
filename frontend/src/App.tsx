@@ -18,6 +18,7 @@ type Meeting = {
 
 type TranscriptWord = {
   word: string;
+  punctuated_word?: string;
   start?: number;
   end?: number;
   confidence?: number;
@@ -74,6 +75,33 @@ type MemoryItem = {
   updated_at: string;
 };
 
+type DesktopAudioDiagnostics = {
+  forwardedFrames: number;
+  suppressedSilentFrames: number;
+  meetingActiveFrames: number;
+  microphoneActiveFrames: number;
+  microphoneBacklogMs: number;
+  microphoneDroppedMs: number;
+  meetingDroppedMs: number;
+};
+
+type TranscriptionDiagnostics = {
+  provider?: string;
+  result_latency_ms: number;
+  audio_chunks_received: number;
+  audio_bytes_received: number;
+  audio_channels: number;
+  raw_pcm: boolean;
+  stream_audio_seconds: number;
+  vad_gap_count: number;
+  vad_gap_ms: number;
+  last_audio_age_ms: number | null;
+  result_kind: "interim" | "final";
+  word_count: number;
+  speaker_count: number;
+  audio_channel: number | null;
+};
+
 type DesktopStatus = {
   isDesktop: boolean;
   autoCaptureEnabled: boolean;
@@ -84,8 +112,9 @@ type DesktopStatus = {
   tabAudioTitle: string | null;
   meetingAudioSignal: 'active' | 'quiet' | 'not_detected';
   microphoneSignal: 'active' | 'quiet' | 'not_detected';
-  meetingAppMuteState: 'muted' | 'unmuted' | 'unknown' | 'not_tracked' | null;
+  meetingAppMuteState: 'muted' | 'unmuted' | 'unknown' | null;
   lastCaptureError: string | null;
+  audioDiagnostics?: DesktopAudioDiagnostics | null;
 };
 
 type ServerMessage = {
@@ -109,6 +138,7 @@ type ServerMessage = {
   schema_ready?: boolean;
   provider_configured?: boolean;
   automatic_extraction?: boolean;
+  diagnostics?: TranscriptionDiagnostics;
 };
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
@@ -224,6 +254,7 @@ function App() {
   const [interimTranscript, setInterimTranscript] = useState<TranscriptSegment | null>(null);
   const [transcriptionConfigured, setTranscriptionConfigured] = useState<boolean | null>(null);
   const [transcriptionProvider, setTranscriptionProvider] = useState("deepgram");
+  const [transcriptionDiagnostics, setTranscriptionDiagnostics] = useState<TranscriptionDiagnostics | null>(null);
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([]);
   const [memoryConfigured, setMemoryConfigured] = useState<boolean | null>(null);
   const [extractingMemory, setExtractingMemory] = useState(false);
@@ -262,6 +293,10 @@ function App() {
     selectedMeetingStatus === "active" ? connection : "disconnected";
 
   const visibleChatMessages = chatMeetingId === selectedMeetingId ? chatMessages : [];
+
+  useEffect(() => {
+    setTranscriptionDiagnostics(null);
+  }, [selectedMeetingId]);
 
   useEffect(() => {
     if (activeTab === "ask" && chatMeetingId === selectedMeetingId) {
@@ -342,6 +377,7 @@ function App() {
         || !message.segment
       ) return;
 
+      if (message.diagnostics) setTranscriptionDiagnostics(message.diagnostics);
       const segment = message.segment;
       if (message.is_final || segment.is_final) {
         setTranscriptSegments((current) => {
@@ -383,7 +419,7 @@ function App() {
         ? {
           ...current,
           meetingAppMuteState: state,
-          microphoneSignal: state === "unmuted" || state === "not_tracked" ? current.microphoneSignal : "not_detected",
+          microphoneSignal: state === "unmuted" ? current.microphoneSignal : "not_detected",
         }
         : current);
     });
@@ -601,6 +637,7 @@ function App() {
           break;
         case "transcript.segment": {
           firstTranscriptReceivedRef.current = true;
+          if (message.diagnostics) setTranscriptionDiagnostics(message.diagnostics);
           if (firstTranscriptTimeoutRef.current !== null) {
             window.clearTimeout(firstTranscriptTimeoutRef.current);
             firstTranscriptTimeoutRef.current = null;
@@ -1441,13 +1478,13 @@ function App() {
               <p className="capture-audio-diagnostics">
                 Meeting audio: {desktopStatus.meetingAudioSignal === "active" ? "signal detected" : desktopStatus.meetingAudioSignal === "quiet" ? "quiet" : "not detected"} ·
                 {" "}microphone: {desktopStatus.microphoneSignal === "active" ? "signal detected" : desktopStatus.microphoneSignal === "quiet" ? "quiet" : "not detected"}.
-                {" "}Contexa mic forwarding: {desktopStatus.meetingAppMuteState === "not_tracked"
-                  ? "enabled for this Zoom Desktop session (Zoom mute is not tracked)"
-                  : desktopStatus.meetingAppMuteState === "unmuted"
-                    ? "enabled (verified unmuted)"
-                    : desktopStatus.meetingAppMuteState === "muted"
-                      ? "blocked (meeting muted)"
-                      : "blocked (mute state unverified)"}.
+                {" "}Contexa mic forwarding: {desktopStatus.meetingAppMuteState === "unmuted" ? "enabled (verified unmuted)" : desktopStatus.meetingAppMuteState === "muted" ? "blocked (meeting muted)" : "blocked (mute state unverified)"}.
+              </p>
+            )}
+            {desktopStatus?.captureActive && desktopStatus.audioDiagnostics && (
+              <p className="capture-audio-diagnostics">
+                Audio stream: {desktopStatus.audioDiagnostics.forwardedFrames} frames forwarded · {desktopStatus.audioDiagnostics.suppressedSilentFrames} silent frames suppressed ·
+                {" "}mic backlog {desktopStatus.audioDiagnostics.microphoneBacklogMs} ms · mic dropped {desktopStatus.audioDiagnostics.microphoneDroppedMs} ms · meeting dropped {desktopStatus.audioDiagnostics.meetingDroppedMs} ms.
               </p>
             )}
             <button
@@ -1627,7 +1664,7 @@ function App() {
                 <span className="optional-label">ADVANCED</span>
               </summary>
               <p className="manual-capture-mute-note">
-                Auto Capture follows verified mute state for supported providers. Zoom Workplace Desktop mute state is not tracked; your local microphone remains captured while its Contexa meeting session is active, even when Zoom shows you as muted. Advanced manual capture is separate; stop it manually to stop its microphone stream.
+                Auto Capture blocks your microphone while the meeting is muted or mute status is unknown. Advanced manual capture is separate; stop it manually to stop its microphone stream.
               </p>
               <div className="meeting-actions">
                 <div className="capture-source-row">
@@ -1717,9 +1754,10 @@ function App() {
               {activeTab === "transcript" && <div className="tab-content">
                 <div className="content-heading"><div><h3>Transcript</h3></div><span className={`preview-tag ${transcriptionConfigured ? "ready-tag" : ""}`}>{transcriptionConfigured === true ? "READY" : transcriptionConfigured === false ? "SETUP" : "CHECKING"}</span></div>
                 {transcriptionConfigured === false && <div className="transcription-setup-notice"><strong>Transcription needs setup</strong><p>Add <code>DEEPGRAM_API_KEY</code> to the repository-root <code>.env</code> file, then restart Contexa. The key stays on the backend.</p></div>}
+                {transcriptionDiagnostics && <p className="capture-audio-diagnostics">Latest Deepgram {transcriptionDiagnostics.result_kind} result: {transcriptionDiagnostics.result_latency_ms} ms after its audio · {transcriptionDiagnostics.audio_chunks_received} chunks / {transcriptionDiagnostics.audio_bytes_received.toLocaleString()} bytes received · {transcriptionDiagnostics.word_count} words · {transcriptionDiagnostics.speaker_count} speaker label(s) · {transcriptionDiagnostics.vad_gap_count} silence gaps restored ({transcriptionDiagnostics.vad_gap_ms} ms).</p>}
                 {transcriptSegments.length === 0 && !interimTranscript && <div className="transcript-empty"><span className="empty-symbol">≋</span><strong>No transcript yet</strong><p>Transcript segments will appear here when capture starts.</p></div>}
                 {interimTranscript && <div className="interim-transcript"><span className="transcript-live-dot" /><div><div className="transcript-speaker">{interimTranscript.audio_channel === 1 ? "You · microphone · live" : interimTranscript.speaker_id === null ? "Transcribing…" : `Speaker ${interimTranscript.speaker_id + 1} · live`}</div><p>{interimTranscript.text}</p></div></div>}
-                {transcriptSegments.map((segment) => <article className="transcript-segment" id={`transcript-segment-${segment.id}`} data-start-seconds={segment.start_seconds} key={segment.id}><time>{formatTranscriptTime(segment.start_seconds)}</time><div className="transcript-segment-body"><div className="transcript-speaker">{segment.audio_channel === 1 ? "You · microphone" : segment.audio_channel === 0 ? (segment.speaker_id === null ? "Meeting participant" : `Meeting speaker ${segment.speaker_id + 1}`) : segment.speaker_id === null ? "Speaker not identified" : `Speaker ${segment.speaker_id + 1}`}</div><p>{segment.text}</p>{segment.words?.length ? <details className="word-timing-details"><summary>Word timing <span>＋</span></summary><div className="word-timing-list">{segment.words.map((word, index) => <span key={`${segment.id}-${index}`}>{word.word} <small>{word.language ? `${word.language} · ` : ""}{typeof word.start === "number" ? formatTranscriptTime(word.start) : ""}</small></span>)}</div></details> : null}</div></article>)}
+                {transcriptSegments.map((segment) => <article className="transcript-segment" id={`transcript-segment-${segment.id}`} data-start-seconds={segment.start_seconds} key={segment.id}><time>{formatTranscriptTime(segment.start_seconds)}</time><div className="transcript-segment-body"><div className="transcript-speaker">{segment.audio_channel === 1 ? "You · microphone" : segment.audio_channel === 0 ? (segment.speaker_id === null ? "Meeting participant" : `Meeting speaker ${segment.speaker_id + 1}`) : segment.speaker_id === null ? "Speaker not identified" : `Speaker ${segment.speaker_id + 1}`}</div><p>{segment.text}</p>{segment.words?.length ? <details className="word-timing-details"><summary>Word timing <span>＋</span></summary><div className="word-timing-list">{segment.words.map((word, index) => <span key={`${segment.id}-${index}`}>{word.punctuated_word ?? word.word} <small>{word.language ? `${word.language} · ` : ""}{typeof word.start === "number" ? formatTranscriptTime(word.start) : ""}</small></span>)}</div></details> : null}</div></article>)}
                 {transcriptSegments.length > 0 && <p className="transcript-persistence-note">✓ {transcriptSegments.length} finalized segment{transcriptSegments.length === 1 ? "" : "s"} saved for this meeting.</p>}
               </div>}
 

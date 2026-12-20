@@ -657,3 +657,32 @@ def test_new_webex_call_epoch_creates_a_new_auto_session_after_the_previous_call
     assert client.get(f"/api/meetings/{first_meeting['id']}").json()["status"] == "ended"
     assert client.get(f"/api/meetings/{second.json()['meeting']['id']}").json()["status"] == "active"
 
+
+
+def test_persisted_word_timestamps_share_the_meeting_timeline(client, monkeypatch):
+    from app import main as main_module
+
+    async def fake_connect(*args, **kwargs):
+        return FakeDeepgramConnection(emit_transcript=True)
+
+    monkeypatch.setattr(main_module.settings, "deepgram_api_key", "test-key")
+    monkeypatch.setattr(main_module, "upstream_connect", fake_connect)
+    monkeypatch.setattr(main_module, "_resume_offset_seconds", lambda *_: 8.5)
+    meeting = create_session(client, "word timeline offset")
+
+    with client.websocket_connect(f"/ws/meeting/{meeting['id']}") as websocket:
+        websocket.receive_json()
+        websocket.send_json({"type": "audio.start", "source": "microphone"})
+        websocket.receive_json(); websocket.receive_json()
+        websocket.send_bytes(b"test-audio")
+        for _ in range(3):
+            websocket.receive_json()
+
+    segments = client.get(f"/api/meetings/{meeting['id']}/transcript").json()
+    assert len(segments) == 1
+    assert segments[0]["start_seconds"] == 9.75
+    assert segments[0]["end_seconds"] == 10.55
+    assert segments[0]["words"][0]["start"] == 9.75
+    assert segments[0]["words"][0]["end"] == 10.05
+    assert segments[0]["words"][1]["start"] == 10.06
+    assert segments[0]["words"][1]["end"] == 10.55

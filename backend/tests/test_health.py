@@ -254,6 +254,11 @@ def test_final_streamed_transcript_is_persisted(client: TestClient, monkeypatch)
         assert interim["segment"]["is_final"] is False
         assert final["segment"]["text"] == "Hello everyone."
         assert final["segment"]["speaker_id"] == 0
+        assert final["diagnostics"]["result_kind"] == "final"
+        assert final["diagnostics"]["audio_chunks_received"] == 1
+        assert final["diagnostics"]["audio_bytes_received"] == len(b"test-audio")
+        assert final["diagnostics"]["word_count"] == 2
+        assert final["diagnostics"]["result_latency_ms"] >= 0
 
     response = client.get(f"/api/meetings/{meeting['id']}/transcript")
     assert response.status_code == 200
@@ -416,6 +421,7 @@ def test_split_audio_channel_is_persisted_for_local_microphone(client: TestClien
                 break
         assert received_segment is not None
         assert received_segment["audio_channel"] == 1
+        assert event["diagnostics"]["audio_channel"] == 1
 
     persisted = client.get(f"/api/meetings/{meeting['id']}/transcript").json()
     assert len(persisted) == 1

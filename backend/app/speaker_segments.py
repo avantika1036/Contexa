@@ -5,15 +5,16 @@ word. If two people alternate inside the same result, labelling the whole result
 the first word's speaker misattributes the second person's words. This module splits
 such results at speaker changes.
 
-Diarization is noisy, especially on very short interjections, so a run shorter than
-``min_run_words`` is merged into its neighbour instead of becoming its own segment.
+Short turns can be genuine (for example, "yes" or "right"). They are preserved by
+default; callers may opt into run smoothing with an explicit ``min_run_words`` value
+when their evaluation shows that this is appropriate for a particular audio source.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
 
-MIN_RUN_WORDS = 2
+MIN_RUN_WORDS = 1
 
 
 @dataclass
@@ -55,7 +56,11 @@ def _speaker(word: dict[str, Any]) -> int | None:
 def split_words_by_speaker(
     words: list[dict[str, Any]], *, min_run_words: int = MIN_RUN_WORDS
 ) -> list[SpeakerRun]:
-    """Return ordered speaker runs. A result with one speaker returns one run."""
+    """Return ordered speaker runs, preserving one-word turns by default.
+
+    Set ``min_run_words`` above one only when deliberate diarization smoothing is
+    desired; automatic merging can otherwise erase real acknowledgements/interjections.
+    """
     usable = [word for word in words if isinstance(word, dict) and _word_text(word)]
     if not usable:
         return []

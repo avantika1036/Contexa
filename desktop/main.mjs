@@ -1640,6 +1640,15 @@ function getDesktopStatus() {
       ? getAudioSignalStatus(currentCapture.audioStats?.lastMicAudibleAt)
       : 'not_detected',
     meetingAppMuteState: getMeetingMicDisplayState(currentCapture),
+    audioDiagnostics: currentCapture?.audioStats ? {
+      forwardedFrames: Number(currentCapture.audioStats.forwardedFrames) || 0,
+      suppressedSilentFrames: Number(currentCapture.audioStats.suppressedSilentFrames) || 0,
+      meetingActiveFrames: Number(currentCapture.audioStats.appActiveFrames) || 0,
+      microphoneActiveFrames: Number(currentCapture.audioStats.micActiveFrames) || 0,
+      microphoneBacklogMs: Math.round(Number(currentCapture.audioStats.micBacklogMs) || 0),
+      microphoneDroppedMs: Math.round(Number(currentCapture.audioStats.micDroppedMs) || 0),
+      meetingDroppedMs: Math.round(Number(currentCapture.audioStats.appDroppedMs) || 0),
+    } : null,
     microphoneAvailable: currentCapture ? Boolean(currentCapture.microphoneAvailable) : false,
     microphoneStatus: currentCapture?.microphoneStatus ?? 'unavailable',
     microphoneDevice: currentCapture?.microphoneDevice ?? null,
