@@ -7,6 +7,9 @@ export class SampleQueue {
     this.totalSamples = 0;
     this.maxSamples = maxSamples;
     this.droppedSamples = 0;
+    // Samples cleared because mute state is muted/unverified are intentionally
+    // withheld for privacy, not lost because of a queue overflow.
+    this.privacySuppressedSamples = 0;
   }
 
   push(samples) {
@@ -41,8 +44,12 @@ export class SampleQueue {
     return output;
   }
 
-  clear() {
-    this.droppedSamples += this.totalSamples;
+  clear({ reason = 'dropped' } = {}) {
+    if (reason === 'privacy') {
+      this.privacySuppressedSamples += this.totalSamples;
+    } else {
+      this.droppedSamples += this.totalSamples;
+    }
     this.chunks = [];
     this.firstOffset = 0;
     this.totalSamples = 0;

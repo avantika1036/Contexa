@@ -87,6 +87,7 @@ type DesktopAudioDiagnostics = {
   microphoneBacklogMs: number;
   microphoneDroppedMs: number;
   meetingDroppedMs: number;
+  microphonePrivacySuppressedMs?: number;
 };
 
 type TranscriptionDiagnostics = {
@@ -103,6 +104,11 @@ type TranscriptionDiagnostics = {
   audio_chunks_missing?: number;
   audio_missing_ms?: number;
   audio_sequence_anomalies?: number;
+  provider_send_failures?: number;
+  microphone_queue_dropped_ms?: number;
+  meeting_queue_dropped_ms?: number;
+  microphone_privacy_suppressed_ms?: number;
+  source_counter_anomalies?: number;
   result_kind: "interim" | "final";
   word_count: number;
   speaker_count: number;
@@ -1542,7 +1548,7 @@ function App() {
                 <summary>Audio diagnostics</summary>
                 <p>
                   {desktopStatus.audioDiagnostics.forwardedFrames} frames forwarded · {desktopStatus.audioDiagnostics.suppressedSilentFrames} silent frames suppressed ·
-                  {" "}mic backlog {desktopStatus.audioDiagnostics.microphoneBacklogMs} ms · mic dropped {desktopStatus.audioDiagnostics.microphoneDroppedMs} ms · meeting dropped {desktopStatus.audioDiagnostics.meetingDroppedMs} ms.
+                  {" "}mic backlog {desktopStatus.audioDiagnostics.microphoneBacklogMs} ms · mic queue overflow {desktopStatus.audioDiagnostics.microphoneDroppedMs} ms · meeting queue overflow {desktopStatus.audioDiagnostics.meetingDroppedMs} ms · buffered mic audio withheld by mute/privacy gate {desktopStatus.audioDiagnostics.microphonePrivacySuppressedMs ?? 0} ms.
                 </p>
               </details>
             )}
@@ -1815,7 +1821,7 @@ function App() {
                 {transcriptionConfigured === false && <div className="transcription-setup-notice"><strong>Transcription needs setup</strong><p>Add <code>DEEPGRAM_API_KEY</code> to the repository-root <code>.env</code> file, then restart Contexa. The key stays on the backend.</p></div>}
                 {transcriptionDiagnostics && <details className="transcription-diagnostics-details">
                   <summary>Transcription diagnostics</summary>
-                  <p>Latest Deepgram {transcriptionDiagnostics.result_kind} result: {transcriptionDiagnostics.result_latency_ms} ms after its audio · {transcriptionDiagnostics.audio_chunks_received} chunks / {transcriptionDiagnostics.audio_bytes_received.toLocaleString()} bytes received · {transcriptionDiagnostics.word_count} words · {transcriptionDiagnostics.speaker_count} speaker label(s) · {transcriptionDiagnostics.vad_gap_count} silence gaps restored ({transcriptionDiagnostics.vad_gap_ms} ms){(transcriptionDiagnostics.audio_chunks_missing ?? 0) > 0 ? ` · ${transcriptionDiagnostics.audio_chunks_missing} missing chunks (estimated ${transcriptionDiagnostics.audio_missing_ms ?? 0} ms)` : ""}{(transcriptionDiagnostics.audio_sequence_anomalies ?? 0) > 0 ? ` · ${transcriptionDiagnostics.audio_sequence_anomalies} sequence anomaly(s)` : ""}{(transcriptionDiagnostics.timestamp_invalid_words ?? 0) > 0 ? ` · ${transcriptionDiagnostics.timestamp_invalid_words} word timing issue(s)` : ""}{(transcriptionDiagnostics.possible_cross_channel_echoes ?? 0) > 0 ? ` · ${transcriptionDiagnostics.possible_cross_channel_echoes} possible cross-channel echo match(es)` : ""}.</p>
+                  <p>Latest Deepgram {transcriptionDiagnostics.result_kind} result: {transcriptionDiagnostics.result_latency_ms} ms after its audio · {transcriptionDiagnostics.audio_chunks_received} chunks / {transcriptionDiagnostics.audio_bytes_received.toLocaleString()} bytes received · {transcriptionDiagnostics.word_count} words · {transcriptionDiagnostics.speaker_count} speaker label(s) · {transcriptionDiagnostics.vad_gap_count} silence gaps restored ({transcriptionDiagnostics.vad_gap_ms} ms){(transcriptionDiagnostics.audio_chunks_missing ?? 0) > 0 ? ` · ${transcriptionDiagnostics.audio_chunks_missing} missing chunks (estimated ${transcriptionDiagnostics.audio_missing_ms ?? 0} ms)` : ""}{(transcriptionDiagnostics.audio_sequence_anomalies ?? 0) > 0 ? ` · ${transcriptionDiagnostics.audio_sequence_anomalies} sequence anomaly(s)` : ""}{(transcriptionDiagnostics.timestamp_invalid_words ?? 0) > 0 ? ` · ${transcriptionDiagnostics.timestamp_invalid_words} word timing issue(s)` : ""}{(transcriptionDiagnostics.possible_cross_channel_echoes ?? 0) > 0 ? ` · ${transcriptionDiagnostics.possible_cross_channel_echoes} possible cross-channel echo match(es)` : ""}{(transcriptionDiagnostics.provider_send_failures ?? 0) > 0 ? ` · ${transcriptionDiagnostics.provider_send_failures} provider send failure(s)` : ""}{(transcriptionDiagnostics.microphone_queue_dropped_ms ?? 0) > 0 ? ` · microphone queue overflow ${transcriptionDiagnostics.microphone_queue_dropped_ms} ms` : ""}{(transcriptionDiagnostics.meeting_queue_dropped_ms ?? 0) > 0 ? ` · meeting queue overflow ${transcriptionDiagnostics.meeting_queue_dropped_ms} ms` : ""}{(transcriptionDiagnostics.microphone_privacy_suppressed_ms ?? 0) > 0 ? ` · microphone intentionally withheld ${transcriptionDiagnostics.microphone_privacy_suppressed_ms} ms` : ""}{(transcriptionDiagnostics.source_counter_anomalies ?? 0) > 0 ? ` · ${transcriptionDiagnostics.source_counter_anomalies} source-counter reset(s)` : ""}.</p>
                 </details>}
                 {transcriptSegments.length === 0 && !interimTranscript && <div className="transcript-empty"><span className="empty-symbol">≋</span><strong>No transcript yet</strong><p>Transcript segments will appear here when capture starts.</p></div>}
                 {interimTranscript && <div className="interim-transcript"><span className="transcript-live-dot" /><div><div className="transcript-speaker">{interimTranscript.audio_channel === 1 ? "You · microphone · live" : interimTranscript.speaker_id === null ? "Transcribing…" : `Speaker ${interimTranscript.speaker_id + 1} · live`}</div><p>{interimTranscript.text}</p></div></div>}

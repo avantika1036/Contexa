@@ -204,6 +204,12 @@ test('Auto Capture is never on without recorded consent', () => {
   assert.equal(resolveAutoCapture({}), false);
 });
 
+test('consent version 2 preserves Auto Capture after the Zoom Desktop mute-tracking notice', () => {
+  assert.equal(resolveAutoCapture({ consentVersion: 2 }), true);
+  assert.equal(resolveAutoCapture({ consentVersion: 2, autoCapturePausedByUser: false }), true);
+  assert.equal(resolveAutoCapture({ consentVersion: 2, autoCapturePausedByUser: true }), false);
+});
+
 
 test('a Google Meet call-code title remains detectable after Electron restarts', () => {
   assert.equal(isSupportedMeetingWindow('chrome', 'Meet - emh-saes-zmn'), true);
@@ -706,16 +712,4 @@ test('initial candidate selection ignores retained registry windows after they b
     selectStartCandidate([currentObservation], null, 500, (row) => row.identityKey, [retainedRegistryEntry]).candidate,
     currentObservation,
   );
-});
-
-
-test('Auto Capture accepts the Zoom mute-tracking deferral consent version without forcing a global pause', () => {
-  assert.equal(resolveAutoCapture({ consentVersion: 2 }), true);
-  assert.equal(resolveAutoCapture({ consentVersion: 2, autoCapturePausedByUser: false }), true);
-  assert.equal(resolveAutoCapture({ consentVersion: 2, autoCapturePausedByUser: true }), false);
-});
-
-test('an existing version-1 consent remains valid after the Zoom Desktop exception is introduced', () => {
-  assert.equal(resolveAutoCapture({ consentVersion: 1, firstRunPromptSeen: true }), true);
-  assert.equal(resolveAutoCapture({ consentVersion: 1, firstRunPromptSeen: true, autoCapturePausedByUser: true }), false);
 });

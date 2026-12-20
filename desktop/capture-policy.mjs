@@ -281,6 +281,8 @@ export function selectStartCandidate(matches, blocks, now, keyOf, registrySnapsh
  * restarts until the user explicitly pauses it. Without recorded consent it is never on.
  */
 export function resolveAutoCapture(settings) {
+  // Consent version 2 preserves the existing permission while documenting the
+  // Zoom Desktop mute-tracking exception. It must not disable Auto Capture.
   if (![1, 2].includes(Number(settings?.consentVersion))) return false;
   return settings.autoCapturePausedByUser !== true;
 }

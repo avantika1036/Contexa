@@ -98,3 +98,26 @@ is not proof of echo: genuine overlapping speech or repetition can produce the s
 neither transcript is automatically deleted. The flag is derived again when saved transcripts
 are reloaded, rather than stored as a permanent assertion. Raw transcript text is not written to
 diagnostic log lines.
+
+
+## Phase 4 closeout: loss versus privacy suppression
+
+The desktop audio queues now report three different conditions instead of combining them
+into one misleading "dropped" value:
+
+- **Queue overflow** means captured samples were discarded to stay within the bounded queue.
+  Microphone and meeting-side overflow are tracked independently.
+- **Privacy-suppressed microphone samples** are samples intentionally discarded while the
+  meeting mute state is muted or cannot be verified. They are not classified as audio loss.
+- **Missing transport chunks** are whole frames that were sequenced by the capture client but
+  not accepted by the backend/provider path. Their estimated duration is inserted into the
+  meeting timeline so later transcript timestamps do not drift. Missing speech is not recreated.
+
+The backend commits a frame to the transcription timeline only after the Deepgram WebSocket
+accepts the send. Timeline reads and successful sends share a short async lock, preventing a
+transcript result from observing a frame that was subsequently rejected. A failed send is
+counted, and the next successful client sequence exposes the missing interval.
+
+Detailed counters remain inside the collapsed **Audio diagnostics** and **Transcription
+diagnostics** panels. The default capture view shows source availability and capture state,
+not engineering counters.

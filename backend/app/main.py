@@ -84,6 +84,14 @@ class AudioTimeline:
         self.missing_chunk_seconds = 0.0
         self.chunk_sequence_anomalies = 0
         self.last_chunk_sequence: int | None = None
+        # Cumulative source-queue counters are reported by the desktop client. They
+        # are independent of whole-frame sequence gaps because one stereo channel
+        # can overflow while the other channel continues without losing wall time.
+        self.microphone_queue_dropped_samples = 0
+        self.meeting_queue_dropped_samples = 0
+        self.microphone_privacy_suppressed_samples = 0
+        self.source_counter_anomalies = 0
+        self.provider_send_failures = 0
 
     def record_chunk(
         self,
@@ -108,6 +116,23 @@ class AudioTimeline:
             if isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool):
                 if 1 <= float(raw_duration) <= 10_000:
                     chunk_duration = float(raw_duration) / 1000.0
+
+        if isinstance(metadata, dict):
+            counters = (
+                ("microphone_queue_dropped_samples", "microphone_queue_dropped_samples"),
+                ("meeting_queue_dropped_samples", "meeting_queue_dropped_samples"),
+                ("microphone_privacy_suppressed_samples", "microphone_privacy_suppressed_samples"),
+            )
+            for key, attribute in counters:
+                value = metadata.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    previous = int(getattr(self, attribute))
+                    if value >= previous:
+                        setattr(self, attribute, value)
+                    else:
+                        # Counters are cumulative for one audio.start epoch. A reset
+                        # mid-stream is diagnostic, not a reason to move them backwards.
+                        self.source_counter_anomalies += 1
 
         sequence_gap_seconds = 0.0
         if sequence is not None:
@@ -153,6 +178,14 @@ class AudioTimeline:
         self.last_chunk_duration = duration
         self.stream_seconds += duration
 
+    def note_provider_send_failure(self) -> None:
+        """Count a frame rejected by the upstream provider without advancing media time.
+
+        The next successfully forwarded frame retains its original client sequence,
+        so record_chunk() will account for the missing interval exactly once.
+        """
+        self.provider_send_failures += 1
+
     def map_time(self, stream_seconds: float, *, include_boundary_gaps: bool = True) -> float:
         # A gap is inserted between the previous chunk's end and the next chunk's
         # start at the same compressed stream offset. Starts belong after that gap;
@@ -186,6 +219,11 @@ class AudioTimeline:
             "audio_chunks_missing": self.missing_chunk_count,
             "audio_missing_ms": round(self.missing_chunk_seconds * 1000),
             "audio_sequence_anomalies": self.chunk_sequence_anomalies,
+            "provider_send_failures": self.provider_send_failures,
+            "microphone_queue_dropped_ms": round(self.microphone_queue_dropped_samples / self.sample_rate * 1000),
+            "meeting_queue_dropped_ms": round(self.meeting_queue_dropped_samples / self.sample_rate * 1000),
+            "microphone_privacy_suppressed_ms": round(self.microphone_privacy_suppressed_samples / self.sample_rate * 1000),
+            "source_counter_anomalies": self.source_counter_anomalies,
             "last_audio_age_ms": last_audio_age_ms,
         }
 
@@ -1376,6 +1414,7 @@ async def _read_deepgram_results(
     session_factory: sessionmaker[Session],
     send_lock: asyncio.Lock,
     audio_timeline: AudioTimeline,
+    audio_timeline_lock: asyncio.Lock,
     speaker_identity_map: SpeakerIdentityMap,
 ) -> None:
     async def send_to_browser(payload: dict[str, object]) -> None:
@@ -1421,32 +1460,35 @@ async def _read_deepgram_results(
                 duration = max(0.0, float(result.get("duration") or 0.0))
             except (TypeError, ValueError):
                 stream_start_seconds, duration = 0.0, 0.0
-            # The desktop app suppresses long silent stretches before they reach Deepgram
-            # to avoid paying for silence. Restore those gaps so transcript timestamps
-            # still line up with the real meeting elapsed time.
-            start_seconds = audio_timeline.map_time(stream_start_seconds)
-            end_seconds = max(
-                start_seconds,
-                audio_timeline.map_time(stream_start_seconds + duration, include_boundary_gaps=False),
-            )
             is_final = bool(result.get("is_final"))
             speech_final = bool(result.get("speech_final"))
             raw_words = alternative.get("words") or []
             provider_words = [word for word in raw_words if isinstance(word, dict)]
-            # Deepgram returns [channel_number, total_channels]. Persist the channel only
-            # for split-channel audio, where channel 0 is meeting playback and channel 1
-            # is the local microphone. A mono mixed stream has no trustworthy source label.
-            channel_index = result.get("channel_index")
-            audio_channel: int | None = None
-            if audio_timeline.channels > 1 and isinstance(channel_index, list) and channel_index:
-                try:
-                    candidate_channel = int(channel_index[0])
-                    if 0 <= candidate_channel < audio_timeline.channels:
-                        audio_channel = candidate_channel
-                except (TypeError, ValueError):
-                    audio_channel = None
-            # Word offsets must use the same meeting-relative clock as their segment.
-            words = _map_words_to_meeting_timeline(provider_words, audio_timeline)
+            # Serialize timeline reads with successful upstream sends. If the reader
+            # wakes immediately after a send, it must see that chunk's timeline entry;
+            # if a send fails, the failed frame must not advance the provider clock.
+            async with audio_timeline_lock:
+                # The desktop app suppresses long silent stretches before they reach
+                # Deepgram. Restore those gaps to the meeting-relative timeline.
+                start_seconds = audio_timeline.map_time(stream_start_seconds)
+                end_seconds = max(
+                    start_seconds,
+                    audio_timeline.map_time(stream_start_seconds + duration, include_boundary_gaps=False),
+                )
+                # Deepgram returns [channel_number, total_channels]. Keep source labels
+                # only for split-channel input; never infer a channel for mono audio.
+                channel_index = result.get("channel_index")
+                audio_channel: int | None = None
+                if audio_timeline.channels > 1 and isinstance(channel_index, list) and channel_index:
+                    try:
+                        candidate_channel = int(channel_index[0])
+                        if 0 <= candidate_channel < audio_timeline.channels:
+                            audio_channel = candidate_channel
+                    except (TypeError, ValueError):
+                        audio_channel = None
+                words = _map_words_to_meeting_timeline(provider_words, audio_timeline)
+                stream_end_seconds = stream_start_seconds + duration
+                diagnostics = audio_timeline.diagnostics(stream_end_seconds)
             # Provider IDs are stream-local. Normalize them once per source channel so
             # subsequent results retain a stable meeting-scoped label, while a new
             # Deepgram stream cannot accidentally reuse an old speaker number.
@@ -1455,8 +1497,6 @@ async def _read_deepgram_results(
             speaker_id = speaker_ids[0] if speaker_ids else None
             confidence_value = alternative.get("confidence")
             confidence = float(confidence_value) if isinstance(confidence_value, (int, float)) else None
-            stream_end_seconds = stream_start_seconds + duration
-            diagnostics = audio_timeline.diagnostics(stream_end_seconds)
             diagnostics.update({
                 "result_kind": "final" if is_final else "interim",
                 "word_count": len(words),
@@ -1638,6 +1678,7 @@ async def meeting_websocket(
     keepalive_task: asyncio.Task[None] | None = None
     upstream_send_lock = asyncio.Lock()
     audio_timeline = AudioTimeline()
+    audio_timeline_lock = asyncio.Lock()
     send_lock = asyncio.Lock()
     audio_chunk_count = 0
     pending_audio_chunk_metadata: dict[str, object] | None = None
@@ -1732,6 +1773,14 @@ async def meeting_websocket(
                             "sequence": raw_sequence,
                             "duration_ms": float(raw_duration),
                         }
+                        for counter_name in (
+                            "microphone_queue_dropped_samples",
+                            "meeting_queue_dropped_samples",
+                            "microphone_privacy_suppressed_samples",
+                        ):
+                            counter_value = payload.get(counter_name)
+                            if isinstance(counter_value, int) and not isinstance(counter_value, bool) and counter_value >= 0:
+                                pending_audio_chunk_metadata[counter_name] = counter_value
                     else:
                         pending_audio_chunk_metadata = None
                         logger.warning("Ignoring invalid audio chunk metadata for meeting %s", meeting_id)
@@ -1901,6 +1950,7 @@ async def meeting_websocket(
                             session_factory,
                             send_lock,
                             audio_timeline,
+                            audio_timeline_lock,
                             speaker_identity_map,
                         )
                     )
@@ -1934,25 +1984,30 @@ async def meeting_websocket(
             audio_chunk = message.get("bytes")
             if audio_chunk is not None:
                 if len(audio_chunk) > MAX_AUDIO_CHUNK_BYTES:
+                    pending_audio_chunk_metadata = None
                     await send_to_browser({"type": "error", "message": f"Audio chunk exceeds {MAX_AUDIO_CHUNK_BYTES} bytes."})
                     continue
                 if upstream is None:
+                    pending_audio_chunk_metadata = None
                     await send_to_browser({"type": "error", "code": "transcription_stream_not_started", "message": "Start audio capture after transcription is ready. Check that DEEPGRAM_API_KEY is configured."})
                     continue
                 chunk_metadata = pending_audio_chunk_metadata
                 pending_audio_chunk_metadata = None
-                # Update the timeline before awaiting the provider send. The result
-                # reader runs concurrently and must see sequence-gap compensation
-                # before Deepgram can return a transcript for this chunk.
-                audio_timeline.record_chunk(
-                    len(audio_chunk),
-                    chunk_metadata,
-                    default_chunk_interval_ms=chunk_interval_ms,
-                )
                 try:
-                    async with upstream_send_lock:
-                        await upstream.send(audio_chunk)
+                    # Keep the timeline lock until the provider confirms the send. The
+                    # result reader takes the same lock before mapping timestamps, avoiding
+                    # a race where failed/unaccepted audio advances transcript time.
+                    async with audio_timeline_lock:
+                        async with upstream_send_lock:
+                            await upstream.send(audio_chunk)
+                        audio_timeline.record_chunk(
+                            len(audio_chunk),
+                            chunk_metadata,
+                            default_chunk_interval_ms=chunk_interval_ms,
+                        )
                 except Exception:
+                    async with audio_timeline_lock:
+                        audio_timeline.note_provider_send_failure()
                     logger.exception("Could not forward audio chunk to Deepgram for meeting %s", meeting_id)
                     await send_to_browser({"type": "transcription.error", "message": "Could not forward audio to the transcription provider. Stop and restart capture."})
                     continue
@@ -1976,6 +2031,11 @@ async def meeting_websocket(
                     "audio_chunks_missing": audio_timeline.missing_chunk_count,
                     "audio_missing_ms": round(audio_timeline.missing_chunk_seconds * 1000),
                     "audio_sequence_anomalies": audio_timeline.chunk_sequence_anomalies,
+                    "provider_send_failures": audio_timeline.provider_send_failures,
+                    "microphone_queue_dropped_ms": round(audio_timeline.microphone_queue_dropped_samples / audio_timeline.sample_rate * 1000),
+                    "meeting_queue_dropped_ms": round(audio_timeline.meeting_queue_dropped_samples / audio_timeline.sample_rate * 1000),
+                    "microphone_privacy_suppressed_ms": round(audio_timeline.microphone_privacy_suppressed_samples / audio_timeline.sample_rate * 1000),
+                    "source_counter_anomalies": audio_timeline.source_counter_anomalies,
                 })
     except WebSocketDisconnect:
         logger.info("Meeting WebSocket disconnected: %s", meeting_id)

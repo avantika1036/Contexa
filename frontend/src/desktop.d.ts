@@ -9,6 +9,7 @@ declare global {
     microphoneBacklogMs: number;
     microphoneDroppedMs: number;
     meetingDroppedMs: number;
+    microphonePrivacySuppressedMs?: number;
   };
 
   type ContexaDesktopStatus = {

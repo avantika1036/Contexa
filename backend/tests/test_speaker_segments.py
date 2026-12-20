@@ -229,3 +229,59 @@ def test_echo_pair_annotations_can_be_recomputed_after_transcript_reload():
     assert matches["remote"][0]["matched_segment_id"] == "local"
     assert matches["local"][0]["matched_segment_id"] == "remote"
     assert "later" not in matches
+
+
+def test_audio_timeline_reports_channel_queue_loss_separately_from_privacy_suppression():
+    from app.main import AudioTimeline
+
+    timeline = AudioTimeline()
+    timeline.reset(raw_pcm=True, sample_rate=48000, channels=2)
+    timeline.record_chunk(19200, {
+        "sequence": 0,
+        "duration_ms": 100,
+        "microphone_queue_dropped_samples": 4800,
+        "meeting_queue_dropped_samples": 2400,
+        "microphone_privacy_suppressed_samples": 9600,
+    })
+
+    diagnostics = timeline.diagnostics(0.1)
+    assert diagnostics["microphone_queue_dropped_ms"] == 100
+    assert diagnostics["meeting_queue_dropped_ms"] == 50
+    assert diagnostics["microphone_privacy_suppressed_ms"] == 200
+    assert diagnostics["source_counter_anomalies"] == 0
+
+
+def test_audio_timeline_ignores_regressing_cumulative_source_counters():
+    from app.main import AudioTimeline
+
+    timeline = AudioTimeline()
+    timeline.reset(raw_pcm=True, sample_rate=48000, channels=2)
+    timeline.record_chunk(19200, {
+        "sequence": 0,
+        "duration_ms": 100,
+        "microphone_queue_dropped_samples": 4800,
+    })
+    timeline.record_chunk(19200, {
+        "sequence": 1,
+        "duration_ms": 100,
+        "microphone_queue_dropped_samples": 1200,
+    })
+
+    diagnostics = timeline.diagnostics(0.2)
+    assert diagnostics["microphone_queue_dropped_ms"] == 100
+    assert diagnostics["source_counter_anomalies"] == 1
+
+
+def test_failed_provider_send_does_not_advance_timeline_and_next_sequence_marks_gap():
+    from app.main import AudioTimeline
+
+    timeline = AudioTimeline()
+    timeline.reset(raw_pcm=True, sample_rate=1000, channels=1)
+    timeline.note_provider_send_failure()
+    timeline.record_chunk(200, {"sequence": 1, "duration_ms": 100})
+
+    diagnostics = timeline.diagnostics(0.2)
+    assert diagnostics["provider_send_failures"] == 1
+    assert diagnostics["audio_chunks_missing"] == 1
+    assert diagnostics["audio_missing_ms"] == 100
+    assert abs(timeline.map_time(0.1) - 0.2) < 1e-9

@@ -787,7 +787,7 @@ async function startCaptureForWindow(windowInfo) {
   const micQueue = new SampleQueue(PCM_RATE * 3);
   const audioStats = {
     forwardedFrames: 0, suppressedSilentFrames: 0, appActiveFrames: 0, micActiveFrames: 0,
-    micBacklogMs: 0, micDroppedMs: 0, appDroppedMs: 0, lastAudibleAt: 0,
+    micBacklogMs: 0, micDroppedMs: 0, appDroppedMs: 0, micPrivacySuppressedMs: 0, lastAudibleAt: 0,
     lastMeetingAudioAt: 0, lastMicAudibleAt: 0,
     lastMicRms: 0, lastMicPeak: 0, maxMicRms: 0, maxMicPeak: 0,
     lastAppRms: 0, lastAppPeak: 0, maxAppRms: 0, maxAppPeak: 0,
@@ -1161,7 +1161,9 @@ Transcription continues in the current meeting session.` });
     let framesSinceAudible = Infinity;
     const emitFrame = () => {
       if (!isMeetingMicCaptureAllowed(currentCapture)) {
-        micQueue.clear();
+        // Samples held while muted or while mute state is unverified are intentionally
+        // withheld. Keep them out of the queue-overflow/lost-audio counter.
+        micQueue.clear({ reason: 'privacy' });
         if (micReading && currentCapture?.meetingAppMuteState === 'unmuted') {
           currentCapture.setMeetingMicState?.('unknown');
         }
@@ -1205,6 +1207,11 @@ Transcription continues in the current meeting session.` });
         type: 'audio.chunk.meta',
         sequence: audioFrameSequence++,
         duration_ms: OUTPUT_FRAME_MS,
+        // Cumulative counters make loss visible even when an individual metadata/binary
+        // pair is delayed or retried. The backend keeps the highest accepted value.
+        microphone_queue_dropped_samples: micQueue.droppedSamples,
+        meeting_queue_dropped_samples: appQueue.droppedSamples,
+        microphone_privacy_suppressed_samples: micQueue.privacySuppressedSamples,
       }));
       socket.send(frame, { binary: true }, (error) => {
         if (error) {
@@ -1230,6 +1237,7 @@ Transcription continues in the current meeting session.` });
       audioStats.micBacklogMs = (micQueue.totalSamples / PCM_RATE) * 1000;
       audioStats.micDroppedMs = (micQueue.droppedSamples / PCM_RATE) * 1000;
       audioStats.appDroppedMs = (appQueue.droppedSamples / PCM_RATE) * 1000;
+      audioStats.micPrivacySuppressedMs = (micQueue.privacySuppressedSamples / PCM_RATE) * 1000;
     }, MIXER_TICK_MS);
 
     currentCapture = {
@@ -1662,6 +1670,7 @@ function getDesktopStatus() {
       microphoneBacklogMs: Math.round(Number(currentCapture.audioStats.micBacklogMs) || 0),
       microphoneDroppedMs: Math.round(Number(currentCapture.audioStats.micDroppedMs) || 0),
       meetingDroppedMs: Math.round(Number(currentCapture.audioStats.appDroppedMs) || 0),
+      microphonePrivacySuppressedMs: Math.round(Number(currentCapture.audioStats.micPrivacySuppressedMs) || 0),
     } : null,
     microphoneAvailable: currentCapture ? Boolean(currentCapture.microphoneAvailable) : false,
     microphoneStatus: currentCapture?.microphoneStatus ?? 'unavailable',
