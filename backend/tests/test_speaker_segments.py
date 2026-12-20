@@ -1,4 +1,4 @@
-from app.speaker_segments import split_words_by_speaker
+from app.speaker_segments import SpeakerIdentityMap, split_words_by_speaker
 
 
 def w(text, speaker, start=0.0, end=0.0):
@@ -48,6 +48,15 @@ def test_unlabelled_words_inherit_the_current_speaker():
     assert runs[0].speaker_id == 2
 
 
+def test_unlabelled_run_between_different_speakers_stays_unknown():
+    runs = split_words_by_speaker([
+        w("I", 0), w("think", 0), w("maybe", None), w("yes", 1), w("definitely", 1),
+    ])
+    assert [(run.speaker_id, run.text) for run in runs] == [
+        (0, "I think"), (None, "maybe"), (1, "yes definitely"),
+    ]
+
+
 def test_all_unlabelled_words_give_one_run_without_speaker():
     runs = split_words_by_speaker([w("hello", None), w("there", None)])
     assert len(runs) == 1 and runs[0].speaker_id is None
@@ -64,6 +73,32 @@ def test_short_leading_run_merges_only_when_smoothing_is_explicit():
 def test_empty_or_invalid_words_return_no_runs():
     assert split_words_by_speaker([]) == []
     assert split_words_by_speaker([{"word": ""}, "not-a-word"]) == []  # type: ignore[list-item]
+
+
+def test_speaker_identity_map_keeps_provider_ids_stable_within_stream():
+    mapper = SpeakerIdentityMap(next_id=4)
+    mapped = mapper.normalize_words([
+        w("hello", 0), w("there", 0), w("yes", 1), w("again", 0),
+    ], audio_channel=0)
+    assert [word["speaker"] for word in mapped] == [4, 4, 5, 4]
+    assert [word["provider_speaker_id"] for word in mapped] == [0, 0, 1, 0]
+
+
+def test_new_stream_can_allocate_new_meeting_speaker_ids_without_reusing_provider_numbers():
+    first_stream = SpeakerIdentityMap(next_id=0)
+    first = first_stream.normalize_words([w("hello", 0), w("yes", 1)], audio_channel=0)
+    second_stream = SpeakerIdentityMap(next_id=2)
+    second = second_stream.normalize_words([w("hello again", 0)], audio_channel=0)
+    assert [word["speaker"] for word in first] == [0, 1]
+    assert second[0]["speaker"] == 2
+
+
+def test_local_microphone_channel_uses_source_identity_instead_of_provider_diarization():
+    mapper = SpeakerIdentityMap(next_id=3)
+    mapped = mapper.normalize_words([w("local voice", 0)], audio_channel=1)
+    assert mapped[0]["speaker"] is None
+    assert mapped[0]["provider_speaker_id"] == 0
+    assert mapper.next_id == 3
 
 
 def test_word_timestamps_include_vad_gap_and_resume_offset():
@@ -121,3 +156,76 @@ def test_audio_timeline_maps_shared_gap_boundary_differently_for_word_start_and_
     # starting at that same compressed offset belongs after the silence.
     assert timeline.map_time(2.0, include_boundary_gaps=False) == 6.0
     assert timeline.map_time(2.0, include_boundary_gaps=True) == 9.0
+
+
+def test_audio_timeline_detects_missing_sequence_numbers_and_compensates_timestamps(monkeypatch):
+    from app.main import AudioTimeline
+    from app import main as main_module
+
+    current = [100.0]
+    monkeypatch.setattr(main_module.time, "monotonic", lambda: current[0])
+    timeline = AudioTimeline()
+    timeline.reset(raw_pcm=True, sample_rate=1000, channels=1)
+    current[0] += 0.1
+    timeline.record_chunk(200, {"sequence": 0, "duration_ms": 100}, default_chunk_interval_ms=100)
+    current[0] += 0.1
+    timeline.record_chunk(200, {"sequence": 3, "duration_ms": 100}, default_chunk_interval_ms=100)
+
+    diagnostics = timeline.diagnostics(0.2)
+    assert diagnostics["audio_chunks_missing"] == 2
+    assert diagnostics["audio_missing_ms"] == 200
+    assert diagnostics["audio_sequence_anomalies"] == 0
+    # The second received chunk starts after the two estimated missing frames.
+    assert abs(timeline.map_time(0.1) - 0.3) < 1e-9
+
+
+def test_container_audio_timeline_tracks_chunk_duration_and_sequence_gaps():
+    from app.main import AudioTimeline
+
+    timeline = AudioTimeline()
+    timeline.reset(raw_pcm=False, sample_rate=48000, channels=2)
+    timeline.record_chunk(1000, {"sequence": 0, "duration_ms": 100}, default_chunk_interval_ms=1000)
+    timeline.record_chunk(1000, {"sequence": 2, "duration_ms": 100}, default_chunk_interval_ms=1000)
+    assert timeline.stream_seconds == 0.2
+    assert abs(timeline.map_time(0.2) - 0.3) < 1e-9
+
+
+def test_transcript_quality_flags_invalid_word_timestamps_without_rewriting_them():
+    from app.transcript_quality import validate_word_timestamps
+
+    words, counts = validate_word_timestamps([
+        {"word": "valid", "start": 1.0, "end": 1.2},
+        {"word": "outside", "start": 2.0, "end": 2.2},
+        {"word": "reversed", "start": 1.5, "end": 1.4},
+    ], segment_start=1.0, segment_end=1.8)
+    assert [word["timing_valid"] for word in words] == [True, False, False]
+    assert words[1]["start"] == 2.0  # flagged, not silently clamped
+    assert counts == {
+        "timestamp_valid_words": 1,
+        "timestamp_invalid_words": 2,
+        "timestamp_non_monotonic_words": 1,
+    }
+
+
+def test_cross_channel_echo_similarity_is_conservative():
+    from app.transcript_quality import cross_channel_echo_similarity
+
+    assert cross_channel_echo_similarity(
+        "The meeting starts at nine tomorrow.",
+        "The meeting starts at nine tomorrow!",
+    ) is not None
+    assert cross_channel_echo_similarity("yes", "yes") is None
+    assert cross_channel_echo_similarity("completely different words", "another unrelated sentence") is None
+
+
+def test_echo_pair_annotations_can_be_recomputed_after_transcript_reload():
+    from app.transcript_quality import find_cross_channel_echo_pairs
+
+    matches = find_cross_channel_echo_pairs([
+        {"id": "remote", "audio_channel": 0, "text": "The meeting starts at nine tomorrow.", "start_seconds": 4.0, "end_seconds": 5.5},
+        {"id": "local", "audio_channel": 1, "text": "The meeting starts at nine tomorrow!", "start_seconds": 4.1, "end_seconds": 5.6},
+        {"id": "later", "audio_channel": 0, "text": "A separate discussion starts now.", "start_seconds": 20.0, "end_seconds": 21.0},
+    ])
+    assert matches["remote"][0]["matched_segment_id"] == "local"
+    assert matches["local"][0]["matched_segment_id"] == "remote"
+    assert "later" not in matches

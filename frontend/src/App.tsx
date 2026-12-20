@@ -23,6 +23,8 @@ type TranscriptWord = {
   end?: number;
   confidence?: number;
   speaker?: number;
+  provider_speaker_id?: number;
+  timing_valid?: boolean;
   language?: string;
 };
 
@@ -36,6 +38,8 @@ type TranscriptSegment = {
   audio_channel?: number | null;
   confidence: number | null;
   words: TranscriptWord[] | null;
+  quality_flags?: string[];
+  quality_details?: Record<string, string | number | null>;
   created_at?: string;
   is_final: boolean;
 };
@@ -96,10 +100,17 @@ type TranscriptionDiagnostics = {
   vad_gap_count: number;
   vad_gap_ms: number;
   last_audio_age_ms: number | null;
+  audio_chunks_missing?: number;
+  audio_missing_ms?: number;
+  audio_sequence_anomalies?: number;
   result_kind: "interim" | "final";
   word_count: number;
   speaker_count: number;
   audio_channel: number | null;
+  timestamp_valid_words?: number;
+  timestamp_invalid_words?: number;
+  timestamp_non_monotonic_words?: number;
+  possible_cross_channel_echoes?: number;
 };
 
 type DesktopStatus = {
@@ -112,7 +123,7 @@ type DesktopStatus = {
   tabAudioTitle: string | null;
   meetingAudioSignal: 'active' | 'quiet' | 'not_detected';
   microphoneSignal: 'active' | 'quiet' | 'not_detected';
-  meetingAppMuteState: 'muted' | 'unmuted' | 'unknown' | null;
+  meetingAppMuteState: 'muted' | 'unmuted' | 'unknown' | 'not_tracked' | null;
   lastCaptureError: string | null;
   audioDiagnostics?: DesktopAudioDiagnostics | null;
 };
@@ -124,6 +135,8 @@ type ServerMessage = {
   message?: string;
   message_type?: string;
   byte_length?: number;
+  audio_chunks_missing?: number;
+  audio_missing_ms?: number;
   transcription_status?: string;
   code?: string;
   provider?: string;
@@ -272,6 +285,8 @@ function App() {
   const socketRef = useRef<WebSocket | null>(null);
   const newMeetingInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunkSequenceRef = useRef(0);
+  const lastRecorderTimecodeRef = useRef<number | null>(null);
   const firstChunkTimeoutRef = useRef<number | null>(null);
   const firstAudioChunkReceivedRef = useRef(false);
   const firstTranscriptReceivedRef = useRef(false);
@@ -667,19 +682,23 @@ function App() {
         case "audio.chunk.received": {
           setAudioChunksAcknowledged((count) => count + 1);
           const byteLength = message.byte_length ?? 0;
-          // Tiny WebM chunks are often silence/near-silence. They are a warning sign,
-          // not definitive proof, so keep capture active and explain the selected source.
-          smallAudioAckCountRef.current = byteLength <= 400 ? smallAudioAckCountRef.current + 1 : 0;
-          if (!firstTranscriptReceivedRef.current && smallAudioAckCountRef.current >= 6) {
-            setCaptureMessage(
-              captureSourceAtStartRef.current === "desktop"
-                ? "Audio chunks are reaching Deepgram, but they are almost silent and no words have returned. Desktop mode excludes your physical mic. Make sure sound is playing through the selected Zoom window; to test your mic, stop and select Microphone only."
-                : captureSourceAtStartRef.current === "tab"
-                  ? "Audio chunks are reaching Deepgram, but they are almost silent and no words have returned. Check that the selected meeting tab is playing audible audio and tab-audio sharing is enabled."
-                  : "Audio chunks are reaching Deepgram, but they are almost silent and no words have returned. Check Windows microphone privacy, the selected input device, and the microphone meter."
-            );
+          if ((message.audio_chunks_missing ?? 0) > 0) {
+            setCaptureMessage(`Audio delivery gap detected: ${message.audio_chunks_missing} chunk(s), estimated ${message.audio_missing_ms ?? 0} ms missing. Later transcript timestamps were adjusted; missing speech cannot be reconstructed.`);
           } else {
-            setCaptureMessage(`Audio forwarded to ${transcriptionProvider} (${byteLength} bytes). Waiting for transcript…`);
+            // Tiny WebM chunks are often silence/near-silence. They are a warning sign,
+            // not definitive proof, so keep capture active and explain the selected source.
+            smallAudioAckCountRef.current = byteLength <= 400 ? smallAudioAckCountRef.current + 1 : 0;
+            if (!firstTranscriptReceivedRef.current && smallAudioAckCountRef.current >= 6) {
+              setCaptureMessage(
+                captureSourceAtStartRef.current === "desktop"
+                  ? "Audio chunks are reaching Deepgram, but they are almost silent and no words have returned. Desktop mode excludes your physical mic. Make sure sound is playing through the selected Zoom window; to test your mic, stop and select Microphone only."
+                  : captureSourceAtStartRef.current === "tab"
+                    ? "Audio chunks are reaching Deepgram, but they are almost silent and no words have returned. Check that the selected meeting tab is playing audio and tab-audio sharing is enabled."
+                    : "Audio chunks are reaching Deepgram, but they are almost silent and no words have returned. Check Windows microphone privacy, the selected input device, and the microphone meter."
+              );
+            } else {
+              setCaptureMessage(`Audio forwarded to ${transcriptionProvider} (${byteLength} bytes). Waiting for transcript…`);
+            }
           }
           break;
         }
@@ -1071,6 +1090,8 @@ function App() {
       firstAudioChunkReceivedRef.current = false;
       firstTranscriptReceivedRef.current = false;
       smallAudioAckCountRef.current = 0;
+      audioChunkSequenceRef.current = 0;
+      lastRecorderTimecodeRef.current = null;
 
       setCaptureMessage(
         `Audio device ready (${selectedTrack.label || "audio track"}). Initializing recorder…`,
@@ -1103,6 +1124,17 @@ function App() {
         }
 
         const chunk = event.data;
+        let chunkDurationMs = 1000;
+        if (Number.isFinite(event.timecode)) {
+          const previousTimecode = lastRecorderTimecodeRef.current;
+          if (previousTimecode !== null) {
+            const measuredDuration = event.timecode - previousTimecode;
+            if (measuredDuration >= 100 && measuredDuration <= 10_000) {
+              chunkDurationMs = measuredDuration;
+            }
+          }
+          lastRecorderTimecodeRef.current = event.timecode;
+        }
         setCaptureMessage(`Captured ${chunk.size} bytes of audio; sending to the selected meeting…`);
         sendQueueRef.current = sendQueueRef.current
           .then(async () => {
@@ -1114,6 +1146,11 @@ function App() {
               throw new Error("Audio send queue is congested. Stop capture and reconnect.");
             }
             const bytes = await chunk.arrayBuffer();
+            activeSocket.send(JSON.stringify({
+              type: "audio.chunk.meta",
+              sequence: audioChunkSequenceRef.current++,
+              duration_ms: chunkDurationMs,
+            }));
             activeSocket.send(bytes);
             setAudioChunksSent((count) => count + 1);
             setCaptureMessage(`Sent an audio chunk (${bytes.byteLength} bytes). Waiting for backend acknowledgement…`);
@@ -1466,26 +1503,48 @@ function App() {
                 {desktopStatus.tabAudioStatus === "connected"
                   ? `Meeting-tab audio connected${desktopStatus.tabAudioTitle ? ` · ${desktopStatus.tabAudioTitle}` : ""}`
                   : desktopStatus.tabAudioStatus === "authorized_waiting"
-                    ? "Tab authorized for this Chrome and Contexa session. Future meetings in this tab connect automatically; restarting either app, closing the tab, or moving it to another Chrome window requires authorization again."
+                    ? "Meeting tab authorized · waiting for meeting audio."
                     : desktopStatus.tabAudioStatus === "unsupported_browser"
-                    ? "Isolated tab capture is not integrated for this browser yet. Browser-wide audio is disabled."
+                    ? "Meeting-tab audio isn't supported in this browser yet."
                     : desktopStatus.tabAudioStatus === "bridge_unavailable"
-                      ? "Chrome tab-audio bridge unavailable. Restart Contexa Desktop, then authorize this meeting tab again."
-                      : "Meeting-tab audio is not connected. Click the Contexa extension on this meeting tab to authorize it. Authorization resets when Chrome or Contexa restarts, or when this tab closes or moves. Until connected, only your microphone is captured."}
+                      ? "Meeting audio connection unavailable. Restart Contexa Desktop."
+                      : "Connect meeting audio by clicking the Contexa extension on this meeting tab."}
               </p>
             )}
             {desktopStatus?.captureActive && (
-              <p className="capture-audio-diagnostics">
-                Meeting audio: {desktopStatus.meetingAudioSignal === "active" ? "signal detected" : desktopStatus.meetingAudioSignal === "quiet" ? "quiet" : "not detected"} ·
-                {" "}microphone: {desktopStatus.microphoneSignal === "active" ? "signal detected" : desktopStatus.microphoneSignal === "quiet" ? "quiet" : "not detected"}.
-                {" "}Contexa mic forwarding: {desktopStatus.meetingAppMuteState === "unmuted" ? "enabled (verified unmuted)" : desktopStatus.meetingAppMuteState === "muted" ? "blocked (meeting muted)" : "blocked (mute state unverified)"}.
-              </p>
+              <div className="capture-source-summary" aria-label="Audio source status">
+                <div className="capture-source-status-row">
+                  <span>Meeting audio</span>
+                  <strong className={desktopStatus.meetingAudioSignal === "active" ? "source-status-active" : ""}>
+                    {desktopStatus.meetingAudioSignal === "active" ? "Receiving" : desktopStatus.meetingAudioSignal === "quiet" ? "Quiet" : "Waiting for audio"}
+                  </strong>
+                </div>
+                <div className="capture-source-status-row">
+                  <span>Microphone</span>
+                  <strong className={desktopStatus.meetingAppMuteState === "not_tracked" || (desktopStatus.meetingAppMuteState === "unmuted" && desktopStatus.microphoneSignal === "active") ? "source-status-active" : ""}>
+                    {desktopStatus.meetingAppMuteState === "muted"
+                      ? "Muted"
+                      : desktopStatus.meetingAppMuteState === "not_tracked"
+                        ? desktopStatus.microphoneSignal === "active" ? "Active · mute not tracked" : "Capture on · mute not tracked"
+                        : desktopStatus.meetingAppMuteState !== "unmuted"
+                          ? "Paused · mute status unavailable"
+                          : desktopStatus.microphoneSignal === "active"
+                            ? "Active"
+                            : desktopStatus.microphoneSignal === "quiet"
+                              ? "Ready"
+                              : "No signal"}
+                  </strong>
+                </div>
+              </div>
             )}
             {desktopStatus?.captureActive && desktopStatus.audioDiagnostics && (
-              <p className="capture-audio-diagnostics">
-                Audio stream: {desktopStatus.audioDiagnostics.forwardedFrames} frames forwarded · {desktopStatus.audioDiagnostics.suppressedSilentFrames} silent frames suppressed ·
-                {" "}mic backlog {desktopStatus.audioDiagnostics.microphoneBacklogMs} ms · mic dropped {desktopStatus.audioDiagnostics.microphoneDroppedMs} ms · meeting dropped {desktopStatus.audioDiagnostics.meetingDroppedMs} ms.
-              </p>
+              <details className="capture-diagnostics-details">
+                <summary>Audio diagnostics</summary>
+                <p>
+                  {desktopStatus.audioDiagnostics.forwardedFrames} frames forwarded · {desktopStatus.audioDiagnostics.suppressedSilentFrames} silent frames suppressed ·
+                  {" "}mic backlog {desktopStatus.audioDiagnostics.microphoneBacklogMs} ms · mic dropped {desktopStatus.audioDiagnostics.microphoneDroppedMs} ms · meeting dropped {desktopStatus.audioDiagnostics.meetingDroppedMs} ms.
+                </p>
+              </details>
             )}
             <button
               className={`capture-toggle-button ${desktopStatus?.autoCaptureEnabled ? "toggle-enabled" : ""}`}
@@ -1754,10 +1813,13 @@ function App() {
               {activeTab === "transcript" && <div className="tab-content">
                 <div className="content-heading"><div><h3>Transcript</h3></div><span className={`preview-tag ${transcriptionConfigured ? "ready-tag" : ""}`}>{transcriptionConfigured === true ? "READY" : transcriptionConfigured === false ? "SETUP" : "CHECKING"}</span></div>
                 {transcriptionConfigured === false && <div className="transcription-setup-notice"><strong>Transcription needs setup</strong><p>Add <code>DEEPGRAM_API_KEY</code> to the repository-root <code>.env</code> file, then restart Contexa. The key stays on the backend.</p></div>}
-                {transcriptionDiagnostics && <p className="capture-audio-diagnostics">Latest Deepgram {transcriptionDiagnostics.result_kind} result: {transcriptionDiagnostics.result_latency_ms} ms after its audio · {transcriptionDiagnostics.audio_chunks_received} chunks / {transcriptionDiagnostics.audio_bytes_received.toLocaleString()} bytes received · {transcriptionDiagnostics.word_count} words · {transcriptionDiagnostics.speaker_count} speaker label(s) · {transcriptionDiagnostics.vad_gap_count} silence gaps restored ({transcriptionDiagnostics.vad_gap_ms} ms).</p>}
+                {transcriptionDiagnostics && <details className="transcription-diagnostics-details">
+                  <summary>Transcription diagnostics</summary>
+                  <p>Latest Deepgram {transcriptionDiagnostics.result_kind} result: {transcriptionDiagnostics.result_latency_ms} ms after its audio · {transcriptionDiagnostics.audio_chunks_received} chunks / {transcriptionDiagnostics.audio_bytes_received.toLocaleString()} bytes received · {transcriptionDiagnostics.word_count} words · {transcriptionDiagnostics.speaker_count} speaker label(s) · {transcriptionDiagnostics.vad_gap_count} silence gaps restored ({transcriptionDiagnostics.vad_gap_ms} ms){(transcriptionDiagnostics.audio_chunks_missing ?? 0) > 0 ? ` · ${transcriptionDiagnostics.audio_chunks_missing} missing chunks (estimated ${transcriptionDiagnostics.audio_missing_ms ?? 0} ms)` : ""}{(transcriptionDiagnostics.audio_sequence_anomalies ?? 0) > 0 ? ` · ${transcriptionDiagnostics.audio_sequence_anomalies} sequence anomaly(s)` : ""}{(transcriptionDiagnostics.timestamp_invalid_words ?? 0) > 0 ? ` · ${transcriptionDiagnostics.timestamp_invalid_words} word timing issue(s)` : ""}{(transcriptionDiagnostics.possible_cross_channel_echoes ?? 0) > 0 ? ` · ${transcriptionDiagnostics.possible_cross_channel_echoes} possible cross-channel echo match(es)` : ""}.</p>
+                </details>}
                 {transcriptSegments.length === 0 && !interimTranscript && <div className="transcript-empty"><span className="empty-symbol">≋</span><strong>No transcript yet</strong><p>Transcript segments will appear here when capture starts.</p></div>}
                 {interimTranscript && <div className="interim-transcript"><span className="transcript-live-dot" /><div><div className="transcript-speaker">{interimTranscript.audio_channel === 1 ? "You · microphone · live" : interimTranscript.speaker_id === null ? "Transcribing…" : `Speaker ${interimTranscript.speaker_id + 1} · live`}</div><p>{interimTranscript.text}</p></div></div>}
-                {transcriptSegments.map((segment) => <article className="transcript-segment" id={`transcript-segment-${segment.id}`} data-start-seconds={segment.start_seconds} key={segment.id}><time>{formatTranscriptTime(segment.start_seconds)}</time><div className="transcript-segment-body"><div className="transcript-speaker">{segment.audio_channel === 1 ? "You · microphone" : segment.audio_channel === 0 ? (segment.speaker_id === null ? "Meeting participant" : `Meeting speaker ${segment.speaker_id + 1}`) : segment.speaker_id === null ? "Speaker not identified" : `Speaker ${segment.speaker_id + 1}`}</div><p>{segment.text}</p>{segment.words?.length ? <details className="word-timing-details"><summary>Word timing <span>＋</span></summary><div className="word-timing-list">{segment.words.map((word, index) => <span key={`${segment.id}-${index}`}>{word.punctuated_word ?? word.word} <small>{word.language ? `${word.language} · ` : ""}{typeof word.start === "number" ? formatTranscriptTime(word.start) : ""}</small></span>)}</div></details> : null}</div></article>)}
+                {transcriptSegments.map((segment) => <article className="transcript-segment" id={`transcript-segment-${segment.id}`} data-start-seconds={segment.start_seconds} key={segment.id}><time>{formatTranscriptTime(segment.start_seconds)}</time><div className="transcript-segment-body"><div className="transcript-speaker">{segment.audio_channel === 1 ? "You · microphone" : segment.audio_channel === 0 ? (segment.speaker_id === null ? "Meeting participant" : `Meeting speaker ${segment.speaker_id + 1}`) : segment.speaker_id === null ? "Speaker not identified" : `Speaker ${segment.speaker_id + 1}`}{segment.quality_flags?.includes("possible_cross_channel_echo") ? <span className="transcript-quality-flag" title="Similar words were detected on the other audio channel at a nearby time. This may be acoustic bleed, but could also be genuine overlapping speech.">Possible mic/meeting echo</span> : null}</div><p>{segment.text}</p>{segment.words?.length ? <details className="word-timing-details"><summary>Word timing <span>＋</span></summary><div className="word-timing-list">{segment.words.map((word, index) => <span key={`${segment.id}-${index}`}>{word.punctuated_word ?? word.word} <small>{word.timing_valid === false ? "timing check failed" : word.language ? `${word.language} · ` : ""}{typeof word.start === "number" ? formatTranscriptTime(word.start) : ""}</small></span>)}</div></details> : null}</div></article>)}
                 {transcriptSegments.length > 0 && <p className="transcript-persistence-note">✓ {transcriptSegments.length} finalized segment{transcriptSegments.length === 1 ? "" : "s"} saved for this meeting.</p>}
               </div>}
 

@@ -22,7 +22,12 @@ from app.schemas import (
 from app.memory_service import process_meeting_transcript_memory
 from app.qa_service import answer_meeting_question as generate_meeting_answer
 from starlette.websockets import WebSocketState
-from app.speaker_segments import split_words_by_speaker
+from app.speaker_segments import SpeakerIdentityMap, split_words_by_speaker
+from app.transcript_quality import (
+    cross_channel_echo_similarity,
+    find_cross_channel_echo_pairs,
+    validate_word_timestamps,
+)
 from app.transcription_params import keyterm_params, language_warning
 from websockets.asyncio.client import ClientConnection, connect as upstream_connect
 from websockets.exceptions import ConnectionClosed
@@ -75,29 +80,71 @@ class AudioTimeline:
         self.byte_count = 0
         self.suppressed_gap_count = 0
         self.suppressed_gap_seconds = 0.0
+        self.missing_chunk_count = 0
+        self.missing_chunk_seconds = 0.0
+        self.chunk_sequence_anomalies = 0
+        self.last_chunk_sequence: int | None = None
 
-    def record_chunk(self, byte_length: int) -> None:
+    def record_chunk(
+        self,
+        byte_length: int,
+        metadata: dict[str, object] | None = None,
+        *,
+        default_chunk_interval_ms: float = 1000.0,
+    ) -> None:
         if byte_length <= 0:
             return
         now = time.monotonic()
         self.chunk_count += 1
         self.byte_count += byte_length
+
+        chunk_duration = max(0.001, default_chunk_interval_ms / 1000.0)
+        sequence = None
+        if isinstance(metadata, dict):
+            raw_sequence = metadata.get("sequence")
+            raw_duration = metadata.get("duration_ms")
+            if isinstance(raw_sequence, int) and not isinstance(raw_sequence, bool) and raw_sequence >= 0:
+                sequence = raw_sequence
+            if isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool):
+                if 1 <= float(raw_duration) <= 10_000:
+                    chunk_duration = float(raw_duration) / 1000.0
+
+        sequence_gap_seconds = 0.0
+        if sequence is not None:
+            expected_sequence = 0 if self.last_chunk_sequence is None else self.last_chunk_sequence + 1
+            missing = sequence - expected_sequence
+            if missing > 0:
+                sequence_gap_seconds = missing * chunk_duration
+                self.missing_chunk_count += missing
+                self.missing_chunk_seconds += sequence_gap_seconds
+                # Insert the known missing media interval at the compressed-stream
+                # boundary immediately before this received chunk.
+                self.gaps.append((self.stream_seconds, sequence_gap_seconds))
+            elif missing < 0:
+                self.chunk_sequence_anomalies += 1
+            self.last_chunk_sequence = max(sequence, self.last_chunk_sequence or -1)
+
         if not self.raw_pcm:
             self.last_chunk_at = now
+            self.last_chunk_duration = chunk_duration
+            self.stream_seconds += chunk_duration
             return
 
         duration = byte_length / (2 * self.channels * self.sample_rate)
         if self.last_chunk_at is None:
             initial_wait = max(0.0, now - self.started_at)
             if initial_wait > 0.12:
-                self.gaps.append((0.0, initial_wait))
-                self.suppressed_gap_count += 1
-                self.suppressed_gap_seconds += initial_wait
+                unexplained_wait = max(0.0, initial_wait - sequence_gap_seconds)
+                if unexplained_wait > 0.12:
+                    self.gaps.append((0.0, unexplained_wait))
+                    self.suppressed_gap_count += 1
+                    self.suppressed_gap_seconds += unexplained_wait
         else:
             elapsed = max(0.0, now - self.last_chunk_at)
             omitted = elapsed - self.last_chunk_duration
             # Long gaps are expected when the desktop silence gate pauses forwarding.
             # Track them separately from queue overflows, which are counted by Electron.
+            omitted = max(0.0, omitted - sequence_gap_seconds)
             if omitted > 0.20:
                 self.gaps.append((self.stream_seconds, omitted))
                 self.suppressed_gap_count += 1
@@ -107,8 +154,6 @@ class AudioTimeline:
         self.stream_seconds += duration
 
     def map_time(self, stream_seconds: float, *, include_boundary_gaps: bool = True) -> float:
-        if not self.raw_pcm:
-            return max(0.0, stream_seconds) + self.base_offset
         # A gap is inserted between the previous chunk's end and the next chunk's
         # start at the same compressed stream offset. Starts belong after that gap;
         # ends belong before it. This avoids stretching the previous speaker turn
@@ -138,6 +183,9 @@ class AudioTimeline:
             "stream_audio_seconds": round(max(0.0, stream_end_seconds), 3),
             "vad_gap_count": self.suppressed_gap_count,
             "vad_gap_ms": round(self.suppressed_gap_seconds * 1000),
+            "audio_chunks_missing": self.missing_chunk_count,
+            "audio_missing_ms": round(self.missing_chunk_seconds * 1000),
+            "audio_sequence_anomalies": self.chunk_sequence_anomalies,
             "last_audio_age_ms": last_audio_age_ms,
         }
 
@@ -931,7 +979,7 @@ def transcription_status() -> dict[str, object]:
 def list_transcript_segments(
     meeting_id: str,
     db: Session = Depends(get_db),
-) -> list[TranscriptSegment]:
+) -> list[dict[str, object]]:
     meeting = db.get(Meeting, meeting_id)
     if meeting is None:
         raise HTTPException(status_code=404, detail="Meeting session not found.")
@@ -940,7 +988,15 @@ def list_transcript_segments(
         .where(TranscriptSegment.meeting_id == meeting_id)
         .order_by(TranscriptSegment.start_seconds, TranscriptSegment.created_at)
     )
-    return list(db.scalars(statement).all())
+    rows = list(db.scalars(statement).all())
+    serialized = [TranscriptSegmentRead.model_validate(row).model_dump() for row in rows]
+    echo_matches = find_cross_channel_echo_pairs(serialized)
+    for segment in serialized:
+        matches = echo_matches.get(str(segment["id"]), [])
+        if matches:
+            segment["quality_flags"] = ["possible_cross_channel_echo"]
+            segment["quality_details"] = matches[0]
+    return serialized
 
 
 @app.get("/api/memory/status", tags=["memory"])
@@ -1205,6 +1261,68 @@ def _speaker_ids_from_words(words: list[dict[str, object]]) -> list[int]:
     return speaker_ids
 
 
+def _next_meeting_speaker_id(session_factory: sessionmaker[Session], meeting_id: str) -> int:
+    """Return an unused meeting-scoped speaker ID for a new provider stream."""
+    with session_factory() as session:
+        highest = session.scalar(
+            select(func.max(TranscriptSegment.speaker_id)).where(
+                TranscriptSegment.meeting_id == meeting_id,
+                TranscriptSegment.speaker_id.is_not(None),
+            )
+        )
+    return int(highest) + 1 if highest is not None else 0
+
+
+def _find_cross_channel_echo_match(
+    session_factory: sessionmaker[Session],
+    meeting_id: str,
+    *,
+    text_value: str,
+    start_seconds: float,
+    end_seconds: float,
+    audio_channel: int | None,
+) -> dict[str, object] | None:
+    """Find a highly similar, time-overlapping transcript from the other audio channel.
+
+    This only annotates a possible echo/bleed for inspection. It never removes or
+    rewrites either transcript, because legitimate simultaneous repetition is
+    possible and the text match is not sufficient to prove acoustic echo.
+    """
+    if audio_channel not in {0, 1} or not text_value.strip():
+        return None
+
+    with session_factory() as session:
+        candidates = list(session.scalars(
+            select(TranscriptSegment)
+            .where(
+                TranscriptSegment.meeting_id == meeting_id,
+                TranscriptSegment.audio_channel.is_not(None),
+                TranscriptSegment.audio_channel != audio_channel,
+                TranscriptSegment.start_seconds <= end_seconds + 0.75,
+                TranscriptSegment.end_seconds >= start_seconds - 0.75,
+            )
+            .order_by(TranscriptSegment.created_at.desc())
+            .limit(20)
+        ).all())
+
+    best: dict[str, object] | None = None
+    for candidate in candidates:
+        overlap = min(end_seconds, candidate.end_seconds) - max(start_seconds, candidate.start_seconds)
+        # Allow a small timing skew for acoustic echo and codec/transcription offsets.
+        if overlap < -0.35:
+            continue
+        similarity = cross_channel_echo_similarity(text_value, candidate.text)
+        if similarity is None:
+            continue
+        if best is None or similarity > float(best["similarity"]):
+            best = {
+                "matched_segment_id": candidate.id,
+                "similarity": round(similarity, 3),
+                "other_audio_channel": candidate.audio_channel,
+            }
+    return best
+
+
 def _persist_final_segment(
     session_factory: sessionmaker[Session],
     meeting_id: str,
@@ -1258,6 +1376,7 @@ async def _read_deepgram_results(
     session_factory: sessionmaker[Session],
     send_lock: asyncio.Lock,
     audio_timeline: AudioTimeline,
+    speaker_identity_map: SpeakerIdentityMap,
 ) -> None:
     async def send_to_browser(payload: dict[str, object]) -> None:
         async with send_lock:
@@ -1314,10 +1433,6 @@ async def _read_deepgram_results(
             speech_final = bool(result.get("speech_final"))
             raw_words = alternative.get("words") or []
             provider_words = [word for word in raw_words if isinstance(word, dict)]
-            # Word offsets must use the same meeting-relative clock as their segment.
-            words = _map_words_to_meeting_timeline(provider_words, audio_timeline)
-            speaker_ids = _speaker_ids_from_words(words)
-            speaker_id = speaker_ids[0] if speaker_ids else None
             # Deepgram returns [channel_number, total_channels]. Persist the channel only
             # for split-channel audio, where channel 0 is meeting playback and channel 1
             # is the local microphone. A mono mixed stream has no trustworthy source label.
@@ -1330,6 +1445,14 @@ async def _read_deepgram_results(
                         audio_channel = candidate_channel
                 except (TypeError, ValueError):
                     audio_channel = None
+            # Word offsets must use the same meeting-relative clock as their segment.
+            words = _map_words_to_meeting_timeline(provider_words, audio_timeline)
+            # Provider IDs are stream-local. Normalize them once per source channel so
+            # subsequent results retain a stable meeting-scoped label, while a new
+            # Deepgram stream cannot accidentally reuse an old speaker number.
+            words = speaker_identity_map.normalize_words(words, audio_channel=audio_channel)
+            speaker_ids = _speaker_ids_from_words(words)
+            speaker_id = speaker_ids[0] if speaker_ids else None
             confidence_value = alternative.get("confidence")
             confidence = float(confidence_value) if isinstance(confidence_value, (int, float)) else None
             stream_end_seconds = stream_start_seconds + duration
@@ -1339,6 +1462,10 @@ async def _read_deepgram_results(
                 "word_count": len(words),
                 "speaker_count": len(speaker_ids),
                 "audio_channel": audio_channel,
+                "timestamp_valid_words": 0,
+                "timestamp_invalid_words": 0,
+                "timestamp_non_monotonic_words": 0,
+                "possible_cross_channel_echoes": 0,
             })
 
             if is_final:
@@ -1388,6 +1515,14 @@ async def _read_deepgram_results(
                         "speaker_id": speaker_id, "words": words,
                     }]
                 for piece in pieces:
+                    checked_words, timing_stats = validate_word_timestamps(
+                        piece["words"],
+                        segment_start=float(piece["start"]),
+                        segment_end=float(piece["end"]),
+                    )
+                    diagnostics["timestamp_valid_words"] = int(diagnostics["timestamp_valid_words"]) + timing_stats["timestamp_valid_words"]
+                    diagnostics["timestamp_invalid_words"] = int(diagnostics["timestamp_invalid_words"]) + timing_stats["timestamp_invalid_words"]
+                    diagnostics["timestamp_non_monotonic_words"] = int(diagnostics["timestamp_non_monotonic_words"]) + timing_stats["timestamp_non_monotonic_words"]
                     try:
                         segment = _persist_final_segment(
                             session_factory,
@@ -1398,12 +1533,24 @@ async def _read_deepgram_results(
                             speaker_id=piece["speaker_id"],
                             audio_channel=audio_channel,
                             confidence=confidence,
-                            words=piece["words"],
+                            words=checked_words,
                         )
                     except Exception:
                         logger.exception("Could not persist transcript segment for meeting %s", meeting_id)
                         await send_to_browser({"type": "transcription.error", "message": "A finalized transcript segment could not be saved."})
                         continue
+                    echo_match = _find_cross_channel_echo_match(
+                        session_factory,
+                        meeting_id,
+                        text_value=str(piece["text"]),
+                        start_seconds=float(piece["start"]),
+                        end_seconds=float(piece["end"]),
+                        audio_channel=audio_channel,
+                    )
+                    if echo_match is not None:
+                        segment["quality_flags"] = ["possible_cross_channel_echo"]
+                        segment["quality_details"] = echo_match
+                        diagnostics["possible_cross_channel_echoes"] = int(diagnostics["possible_cross_channel_echoes"]) + 1
                     await send_to_browser({
                         "type": "transcript.segment",
                         "meeting_id": meeting_id,
@@ -1493,6 +1640,8 @@ async def meeting_websocket(
     audio_timeline = AudioTimeline()
     send_lock = asyncio.Lock()
     audio_chunk_count = 0
+    pending_audio_chunk_metadata: dict[str, object] | None = None
+    chunk_interval_ms = 1000.0
     # Cost control: Groq is never called from this WebSocket. Extraction runs once
     # after the meeting is ended and the final transcript has been flushed.
 
@@ -1503,6 +1652,7 @@ async def meeting_websocket(
 
     async def finish_transcription_stream() -> None:
         nonlocal upstream, stream_counted, transcription_task, keepalive_task
+        nonlocal pending_audio_chunk_metadata
         current_upstream = upstream
         current_task = transcription_task
         current_keepalive = keepalive_task
@@ -1511,6 +1661,7 @@ async def meeting_websocket(
         stream_counted = False
         transcription_task = None
         keepalive_task = None
+        pending_audio_chunk_metadata = None
         try:
             if current_keepalive is not None:
                 current_keepalive.cancel()
@@ -1566,6 +1717,24 @@ async def meeting_websocket(
                 message_type = payload.get("type", "unknown")
                 if message_type == "ping":
                     await send_to_browser({"type": "pong", "meeting_id": meeting_id})
+                    continue
+
+                if message_type == "audio.chunk.meta":
+                    raw_sequence = payload.get("sequence")
+                    raw_duration = payload.get("duration_ms")
+                    if (
+                        isinstance(raw_sequence, int) and not isinstance(raw_sequence, bool)
+                        and raw_sequence >= 0
+                        and isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool)
+                        and 1 <= float(raw_duration) <= 10_000
+                    ):
+                        pending_audio_chunk_metadata = {
+                            "sequence": raw_sequence,
+                            "duration_ms": float(raw_duration),
+                        }
+                    else:
+                        pending_audio_chunk_metadata = None
+                        logger.warning("Ignoring invalid audio chunk metadata for meeting %s", meeting_id)
                     continue
 
                 if message_type == "audio.start":
@@ -1711,9 +1880,19 @@ async def meeting_websocket(
                         sample_rate=sample_rate,
                         channels=channels,
                     )
+                    try:
+                        chunk_interval_ms = float(payload.get("chunk_interval_ms") or 1000.0)
+                    except (TypeError, ValueError):
+                        chunk_interval_ms = 1000.0
+                    if not 1 <= chunk_interval_ms <= 10_000:
+                        chunk_interval_ms = 1000.0
+                    pending_audio_chunk_metadata = None
                     # Resuming capture in an existing session must continue the meeting clock
                     # instead of restarting timestamps at zero.
                     audio_timeline.base_offset = _resume_offset_seconds(session_factory, meeting_id)
+                    speaker_identity_map = SpeakerIdentityMap(
+                        next_id=_next_meeting_speaker_id(session_factory, meeting_id)
+                    )
                     transcription_task = asyncio.create_task(
                         _read_deepgram_results(
                             upstream,
@@ -1722,6 +1901,7 @@ async def meeting_websocket(
                             session_factory,
                             send_lock,
                             audio_timeline,
+                            speaker_identity_map,
                         )
                     )
                     _mark_audio_stream_started(meeting_id)
@@ -1759,10 +1939,19 @@ async def meeting_websocket(
                 if upstream is None:
                     await send_to_browser({"type": "error", "code": "transcription_stream_not_started", "message": "Start audio capture after transcription is ready. Check that DEEPGRAM_API_KEY is configured."})
                     continue
+                chunk_metadata = pending_audio_chunk_metadata
+                pending_audio_chunk_metadata = None
+                # Update the timeline before awaiting the provider send. The result
+                # reader runs concurrently and must see sequence-gap compensation
+                # before Deepgram can return a transcript for this chunk.
+                audio_timeline.record_chunk(
+                    len(audio_chunk),
+                    chunk_metadata,
+                    default_chunk_interval_ms=chunk_interval_ms,
+                )
                 try:
                     async with upstream_send_lock:
                         await upstream.send(audio_chunk)
-                    audio_timeline.record_chunk(len(audio_chunk))
                 except Exception:
                     logger.exception("Could not forward audio chunk to Deepgram for meeting %s", meeting_id)
                     await send_to_browser({"type": "transcription.error", "message": "Could not forward audio to the transcription provider. Stop and restart capture."})
@@ -1784,6 +1973,9 @@ async def meeting_websocket(
                     "meeting_id": meeting_id,
                     "byte_length": len(audio_chunk),
                     "transcription_status": "streaming",
+                    "audio_chunks_missing": audio_timeline.missing_chunk_count,
+                    "audio_missing_ms": round(audio_timeline.missing_chunk_seconds * 1000),
+                    "audio_sequence_anomalies": audio_timeline.chunk_sequence_anomalies,
                 })
     except WebSocketDisconnect:
         logger.info("Meeting WebSocket disconnected: %s", meeting_id)

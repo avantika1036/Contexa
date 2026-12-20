@@ -1084,6 +1084,10 @@ Transcription continues in the current meeting session.` });
           const source = message.segment.audio_channel === 1 ? 'you/microphone' : `meeting speaker ${Number(message.segment.speaker_id ?? 0) + 1}`;
           console.info(`[${title}] ${source}: ${message.segment.text}`);
         }
+      } else if (message.type === 'audio.chunk.received' && Number(message.audio_chunks_missing || 0) > 0) {
+        const missing = Number(message.audio_chunks_missing || 0);
+        const missingMs = Number(message.audio_missing_ms || 0);
+        console.warn(`[${title}] Audio delivery sequence gap detected: missing_chunks=${missing} estimated_missing_ms=${missingMs}; subsequent transcript timestamps are compensated, but missing speech cannot be reconstructed.`);
       } else if (message.type === 'transcription.error') {
         lastCaptureError = String(message.message || 'Deepgram reported a transcription error.');
         console.error('Transcription provider error:', message.message);
@@ -1096,6 +1100,7 @@ Transcription continues in the current meeting session.` });
       sample_rate: PCM_RATE,
       channels: 2,
       multichannel: true,
+      chunk_interval_ms: OUTPUT_FRAME_MS,
       mime_type: browserTabCaptureOnly
         ? 'audio/pcm;encoding=linear16;rate=48000;channels=2;left=meeting-tab;right=microphone'
         : 'audio/pcm;encoding=linear16;rate=48000;channels=2;left=meeting-process;right=microphone',
@@ -1149,6 +1154,10 @@ Transcription continues in the current meeting session.` });
     // 700 ms of audio time (not wall-clock time) after the last audible frame is still forwarded,
     // so Deepgram sees the pause it needs to finalize the sentence.
     const SILENCE_TAIL_FRAMES = 7;
+    // Sequence only the frames actually sent. VAD-suppressed silence does not
+    // advance this counter, so the backend can distinguish intentional silence
+    // from a missing frame in the WebSocket delivery path.
+    let audioFrameSequence = 0;
     let framesSinceAudible = Infinity;
     const emitFrame = () => {
       if (!isMeetingMicCaptureAllowed(currentCapture)) {
@@ -1192,6 +1201,11 @@ Transcription continues in the current meeting session.` });
         return;
       }
       audioStats.forwardedFrames += 1;
+      socket.send(JSON.stringify({
+        type: 'audio.chunk.meta',
+        sequence: audioFrameSequence++,
+        duration_ms: OUTPUT_FRAME_MS,
+      }));
       socket.send(frame, { binary: true }, (error) => {
         if (error) {
           lastCaptureError = `Could not send audio to Contexa: ${error.message}`;

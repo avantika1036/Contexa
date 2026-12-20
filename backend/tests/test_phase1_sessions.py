@@ -201,6 +201,113 @@ def test_final_result_with_two_speakers_becomes_two_segments(client, monkeypatch
     assert stored[0]["start_seconds"] == 1.0 and stored[1]["start_seconds"] == 2.0
 
 
+def test_provider_speaker_numbers_are_not_reused_after_transcription_stream_restart(client, monkeypatch):
+    from app import main as main_module
+
+    providers = []
+
+    async def fake_connect(*args, **kwargs):
+        provider = FakeDeepgramConnection(emit_transcript=True)
+        providers.append(provider)
+        return provider
+
+    monkeypatch.setattr(main_module.settings, "deepgram_api_key", "test-key")
+    monkeypatch.setattr(main_module, "upstream_connect", fake_connect)
+    meeting = create_session(client, "Speaker identity across stream restart")
+    speaker_ids = []
+
+    with client.websocket_connect(f"/ws/meeting/{meeting['id']}") as websocket:
+        websocket.receive_json()
+        for stream_index in range(2):
+            websocket.send_json({"type": "audio.start", "source": "microphone"})
+            assert websocket.receive_json()["type"] == "transcription.ready"
+            websocket.receive_json()  # audio.start acknowledgement
+            websocket.send_bytes(b"test-audio")
+
+            found_segment = False
+            for _ in range(8):
+                event = websocket.receive_json()
+                if event.get("type") == "transcript.segment" and event.get("is_final"):
+                    speaker_ids.append(event["segment"]["speaker_id"])
+                    found_segment = True
+                    break
+            assert found_segment, f"stream {stream_index + 1} did not produce a final transcript"
+
+            websocket.send_json({"type": "audio.stop"})
+            stopped = False
+            for _ in range(8):
+                event = websocket.receive_json()
+                if event.get("type") == "message.received" and event.get("message_type") == "audio.stop":
+                    stopped = True
+                    break
+            assert stopped, f"stream {stream_index + 1} did not finalize"
+
+    assert len(providers) == 2
+    assert speaker_ids == [0, 1]
+
+
+def test_cross_channel_matching_transcript_is_flagged_as_possible_echo_not_deleted(client, monkeypatch):
+    from app import main as main_module
+
+    class CrossChannelEchoProvider(FakeDeepgramConnection):
+        async def send(self, data):
+            self.sent.append(data)
+            if isinstance(data, bytes):
+                for channel_index in ([0, 2], [1, 2]):
+                    await self.queue.put(json.dumps({
+                        "type": "Results", "start": 1.0, "duration": 2.0,
+                        "is_final": True, "speech_final": True,
+                        "channel_index": channel_index,
+                        "channel": {"alternatives": [{
+                            "transcript": "The meeting starts at nine tomorrow.",
+                            "confidence": 0.94,
+                            "words": [
+                                {"word": "The", "start": 1.0, "end": 1.1, "speaker": 0},
+                                {"word": "meeting", "start": 1.12, "end": 1.4, "speaker": 0},
+                                {"word": "starts", "start": 1.42, "end": 1.7, "speaker": 0},
+                                {"word": "at", "start": 1.72, "end": 1.8, "speaker": 0},
+                                {"word": "nine", "start": 1.82, "end": 2.0, "speaker": 0},
+                                {"word": "tomorrow.", "start": 2.02, "end": 2.5, "speaker": 0},
+                            ],
+                        }]},
+                    }))
+            if isinstance(data, str) and '"type": "CloseStream"' in data:
+                await self.queue.put(None)
+
+    async def fake_connect(*args, **kwargs):
+        return CrossChannelEchoProvider()
+
+    monkeypatch.setattr(main_module.settings, "deepgram_api_key", "test-key")
+    monkeypatch.setattr(main_module, "upstream_connect", fake_connect)
+    meeting = create_session(client, "Cross-channel echo diagnostics")
+    received = []
+
+    with client.websocket_connect(f"/ws/meeting/{meeting['id']}") as websocket:
+        websocket.receive_json()
+        websocket.send_json({
+            "type": "audio.start", "source": "desktop_auto",
+            "audio_format": "linear16", "sample_rate": 48000,
+            "channels": 2, "multichannel": True,
+        })
+        websocket.receive_json()
+        websocket.receive_json()
+        websocket.send_bytes(b"\x00" * 19200)
+        for _ in range(10):
+            event = websocket.receive_json()
+            if event.get("type") == "transcript.segment":
+                received.append(event["segment"])
+                if len(received) == 2:
+                    break
+
+    assert len(received) == 2
+    assert received[0]["text"] == received[1]["text"]
+    assert received[0].get("quality_flags", []) == []
+    assert "possible_cross_channel_echo" in received[1]["quality_flags"]
+    stored = client.get(f"/api/meetings/{meeting['id']}/transcript").json()
+    assert len(stored) == 2  # A possible echo is never auto-deleted.
+    assert all("possible_cross_channel_echo" in item["quality_flags"] for item in stored)
+
+
 def test_auto_meeting_creation_is_idempotent_for_stable_capture_key(client):
     payload = {
         "title": "Auto · Product sync",

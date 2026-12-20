@@ -223,6 +223,43 @@ def test_websocket_forwards_audio_to_configured_provider(client: TestClient, mon
         assert b"test-audio" in fake_provider.sent
 
 
+def test_websocket_reports_missing_audio_chunk_sequences_and_estimated_duration(client: TestClient, monkeypatch) -> None:
+    from app import main as main_module
+
+    fake_provider = FakeDeepgramConnection()
+
+    async def fake_connect(*args, **kwargs):
+        return fake_provider
+
+    monkeypatch.setattr(main_module.settings, "deepgram_api_key", "test-key")
+    monkeypatch.setattr(main_module, "upstream_connect", fake_connect)
+    meeting = create_session(client, "Chunk sequence diagnostics")
+
+    with client.websocket_connect(f"/ws/meeting/{meeting['id']}") as websocket:
+        websocket.receive_json()
+        websocket.send_json({
+            "type": "audio.start", "source": "desktop_auto",
+            "audio_format": "linear16", "sample_rate": 48000,
+            "channels": 2, "multichannel": True, "chunk_interval_ms": 100,
+        })
+        assert websocket.receive_json()["type"] == "transcription.ready"
+        websocket.receive_json()
+        chunk = b"\x00" * 19200  # 100 ms of signed 16-bit stereo PCM at 48 kHz.
+
+        websocket.send_json({"type": "audio.chunk.meta", "sequence": 0, "duration_ms": 100})
+        websocket.send_bytes(chunk)
+        first_ack = websocket.receive_json()
+        assert first_ack["type"] == "audio.chunk.received"
+        assert first_ack["audio_chunks_missing"] == 0
+
+        websocket.send_json({"type": "audio.chunk.meta", "sequence": 3, "duration_ms": 100})
+        websocket.send_bytes(chunk)
+        second_ack = websocket.receive_json()
+        assert second_ack["type"] == "audio.chunk.received"
+        assert second_ack["audio_chunks_missing"] == 2
+        assert second_ack["audio_missing_ms"] == 200
+
+
 def test_final_streamed_transcript_is_persisted(client: TestClient, monkeypatch) -> None:
     from app import main as main_module
 

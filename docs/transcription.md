@@ -68,9 +68,13 @@ real-world identity.
 
 For split-source stereo streams, `audio_channel=0` identifies meeting-side audio and
 `audio_channel=1` identifies the local microphone. The UI labels channel 1 as "You · microphone"
-and labels channel 0 using Deepgram's speaker index. Speaker indices are treated as scoped to
-their audio channel; they are not joined across channels. If the provider does not return a
-valid channel index, Contexa keeps the source as unknown instead of guessing.
+and labels channel 0 using a Contexa meeting-scoped speaker ID. Deepgram's raw speaker numbers
+are stream-local, so Contexa normalizes them within each stream and starts a new ID range after
+a transcription stream restart. This avoids accidentally reusing a number for a different
+speaker after reconnect; it does not claim to recognize the same human across stream epochs.
+The dedicated local-microphone channel uses its source label rather than a separate diarization
+identity. If the provider does not return a valid channel index, Contexa keeps the source as
+unknown instead of guessing.
 
 Segment and word-level timestamps use the same meeting-relative clock. Contexa maps provider
 word offsets through the VAD-gap timeline and the resumed-session offset before persisting
@@ -82,4 +86,15 @@ and dropped milliseconds for the microphone and meeting channels. The Transcript
 content-free Deepgram result diagnostics (estimated result latency, chunks/bytes received, word
 and speaker counts, and restored silence gaps). These measurements help locate buffering and
 provider-delay problems; they are not a substitute for measured word error rate or ground-truth
-speaker attribution. Raw transcript text is not written to the diagnostic log lines.
+speaker attribution. Both browser and desktop clients send sequence metadata with audio chunks.
+A sequence gap is reported as an estimated missing-chunk count/duration and inserted into the
+meeting timeline so later timestamps do not silently drift. The estimate is diagnostic; missing
+audio cannot be recreated.
+
+Word timestamps are validated against their saved segment and ordering. Invalid times are flagged
+in the transcript rather than silently clamped. Similar, time-overlapping transcript text detected
+on the microphone and meeting channels receives a **possible mic/meeting echo** review flag. This
+is not proof of echo: genuine overlapping speech or repetition can produce the same pattern, so
+neither transcript is automatically deleted. The flag is derived again when saved transcripts
+are reloaded, rather than stored as a permanent assertion. Raw transcript text is not written to
+diagnostic log lines.

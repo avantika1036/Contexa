@@ -48,9 +48,56 @@ def _speaker(word: dict[str, Any]) -> int | None:
     if value is None or isinstance(value, bool):
         return None
     try:
-        return int(value)
+        parsed = int(value)
+        return parsed if parsed >= 0 else None
     except (TypeError, ValueError):
         return None
+
+
+@dataclass
+class SpeakerIdentityMap:
+    """Normalize provider speaker labels into unique IDs within one meeting.
+
+    Deepgram speaker numbers are local to a transcription stream. A resumed or
+    reconnected stream can start numbering from zero again, so reusing provider
+    numbers directly can make a new speaker look like an earlier one. This map
+    assigns meeting-scoped IDs for the lifetime of one stream. A later stream
+    starts at the next available ID rather than claiming identity continuity it
+    cannot prove.
+
+    Channel 1 is Contexa's dedicated local-microphone channel in split-source
+    capture. Its source identity is already known, so provider diarization labels
+    are retained as metadata but not exposed as additional meeting speakers.
+    """
+
+    next_id: int = 0
+    mapping: dict[tuple[int | None, int], int] = field(default_factory=dict)
+
+    def normalize_words(
+        self,
+        words: list[dict[str, Any]],
+        *,
+        audio_channel: int | None,
+    ) -> list[dict[str, Any]]:
+        normalized: list[dict[str, Any]] = []
+        for word in words:
+            item = dict(word)
+            provider_id = _speaker(item)
+            if provider_id is None:
+                normalized.append(item)
+                continue
+
+            item["provider_speaker_id"] = provider_id
+            if audio_channel == 1:
+                item["speaker"] = None
+            else:
+                key = (audio_channel, provider_id)
+                if key not in self.mapping:
+                    self.mapping[key] = self.next_id
+                    self.next_id += 1
+                item["speaker"] = self.mapping[key]
+            normalized.append(item)
+        return normalized
 
 
 def split_words_by_speaker(
@@ -72,18 +119,25 @@ def split_words_by_speaker(
             runs.append(SpeakerRun(speaker_id=speaker, words=[word]))
             continue
         current = runs[-1]
-        if speaker is None:
-            # An unlabelled word belongs to whoever was speaking.
-            current.words.append(word)
-        elif current.speaker_id is None:
-            # The run started with unlabelled words; adopt the first real label.
-            current.speaker_id = speaker
-            current.words.append(word)
-        elif speaker == current.speaker_id:
+        if speaker == current.speaker_id:
             current.words.append(word)
         else:
             runs.append(SpeakerRun(speaker_id=speaker, words=[word]))
 
+    # Fill an unlabelled run only when adjacent evidence does not contradict it.
+    # In particular, keep an unknown word/run between two different speakers
+    # unknown instead of attributing it to the person who spoke immediately before.
+    for index, run in enumerate(runs):
+        if run.speaker_id is not None:
+            continue
+        previous = runs[index - 1].speaker_id if index > 0 else None
+        following = runs[index + 1].speaker_id if index + 1 < len(runs) else None
+        if previous is not None and (following is None or previous == following):
+            run.speaker_id = previous
+        elif previous is None and following is not None:
+            run.speaker_id = following
+
+    runs = _coalesce_adjacent(runs)
     runs = _merge_short_runs(runs, min_run_words)
     return runs
 

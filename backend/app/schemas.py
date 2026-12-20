@@ -91,6 +91,10 @@ class TranscriptSegmentRead(BaseModel):
     words: list[dict[str, Any]] | None
     created_at: datetime
     is_final: bool = True
+    # Derived from time-overlapping transcript segments on the other audio channel;
+    # these are review annotations, not persisted claims that an echo occurred.
+    quality_flags: list[str] = Field(default_factory=list)
+    quality_details: dict[str, Any] | None = None
 
 
 MemoryItemType = Literal[

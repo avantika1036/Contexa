@@ -21,7 +21,7 @@ declare global {
     tabAudioTitle: string | null;
     meetingAudioSignal: 'active' | 'quiet' | 'not_detected';
     microphoneSignal: 'active' | 'quiet' | 'not_detected';
-    meetingAppMuteState: 'muted' | 'unmuted' | 'unknown' | null;
+    meetingAppMuteState: 'muted' | 'unmuted' | 'unknown' | 'not_tracked' | null;
     lastCaptureError: string | null;
     audioDiagnostics?: ContexaDesktopAudioDiagnostics | null;
   };
