@@ -8,7 +8,7 @@
 4. A persistent worker processes bounded batches using a per-meeting cursor. Each request includes up to `MEMORY_BATCH_SEGMENTS` new segments (20 by default) plus up to `MEMORY_CONTEXT_OVERLAP_SEGMENTS` previous segments (4 by default) for continuity.
 5. When the meeting ends, Contexa enqueues a final reconciliation job that advances the same cursor through the final saved transcript range.
 6. A schema-constrained model extracts topics, facts, entities, proposals, arguments, questions, open questions, decisions, action items, events and explicitly named people.
-7. Each candidate must cite supplied transcript segment IDs and a verbatim evidence quote. Candidates whose provenance is invalid are not persisted.
+7. Each candidate must cite supplied transcript segment IDs and a verbatim evidence quote. Candidates with any unknown source ID, or whose quote is absent from the referenced segments, are rejected.
 8. Candidates are upserted by meeting, category and normalized title. Repeated items merge source segment IDs and time ranges; decision state only advances when supported by evidence.
 9. Saved memory items are returned to the frontend and are also available through REST. The original transcript remains the source of truth.
 
@@ -67,14 +67,15 @@ Language hints bias language detection and do not restrict the model to those la
 
 ## Persistent queue and cursor
 
-Phase 5.1 adds two tables through Alembic revision `20261220_0008`:
+Phase 5.1 adds two tables through Alembic revision `20261220_0008`. Revision `20261221_0009` adds quote-level evidence provenance to `memory_items`:
 
 - `memory_extraction_jobs` stores job type, status, dedupe key, transcript high-water mark, retry count, lease owner, next eligible time, and processing/budget counters.
 - `meeting_memory_cursors` stores the last successfully processed transcript segment and per-meeting request/token reservations.
+- `memory_items.evidence_segment_ids` identifies the exact transcript segment(s) containing the evidence quote; `memory_items.audio_channel` preserves local-microphone versus meeting-audio attribution when unambiguous.
 
 Only one active job per meeting is permitted. Repeated incremental, final or manual triggers are coalesced into that job and its target boundary is advanced. The queue uses a PostgreSQL partial unique index and `FOR UPDATE SKIP LOCKED` to protect claims. The default app lifespan starts one worker task per FastAPI process.
 
-A job advances its cursor only after extracted candidates have passed evidence validation and are committed to `memory_items`. If a process fails between the memory commit and cursor commit, the same batch can be requested again; `MemoryItem` upserts are idempotent. External provider calls are therefore at-least-once across this narrow crash window, not exactly-once for billing.
+A job commits validated memory-item upserts and cursor advancement in the same database transaction. A database failure cannot leave the candidate rows committed while the cursor remains behind, or advance the cursor without its memory rows. The outbound provider request remains at-least-once across a crash after provider acceptance but before that transaction commits; a retry can therefore repeat an externally billed request.
 
 Jobs reserve their estimated input budget before a provider request. This is conservative: a request that fails after reservation still consumes the local budget counter. The estimate uses serialized UTF-8 context size as a proxy and is not an exact tokenizer result. Output tokens are capped separately.
 
