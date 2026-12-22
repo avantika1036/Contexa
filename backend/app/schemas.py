@@ -123,12 +123,20 @@ class MemoryItemRead(BaseModel):
     status: str
     decision_state: str | None
     owner: str | None
+    due_date_text: str | None
+    stance: str | None
     speaker_id: int | None
+    evidence_segment_ids: list[str]
+    audio_channel: int | None
     evidence_quote: str
     source_segment_ids: list[str]
     related_entities: list[str]
+    related_item_titles: list[str]
+    lifecycle_history: list[dict[str, object]]
     start_seconds: float
     end_seconds: float
+    evidence_start_seconds: float | None = None
+    evidence_end_seconds: float | None = None
     confidence: float
     source: str
     model_name: str | None

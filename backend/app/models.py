@@ -3,7 +3,7 @@ from uuid import uuid4
 
 from typing import Any
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, Index, text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, Index, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -98,12 +98,39 @@ class MemoryItem(Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="active")
     decision_state: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
     owner: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # Preserve explicitly stated deadlines as spoken text. We intentionally do
+    # not normalize relative dates ("next Friday") without a reliable meeting
+    # timezone/calendar interpretation.
+    due_date_text: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    # Optional stance is meaningful for arguments; other item types leave it null.
+    stance: Mapped[str | None] = mapped_column(String(20), nullable=True)
     speaker_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The exact transcript segment(s) containing evidence_quote. This is narrower
+    # than source_segment_ids, which may also include surrounding context.
+    evidence_segment_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    # Preserve whether the quoted evidence came from remote meeting audio (0),
+    # the local microphone (1), or a legacy/unknown source (NULL).
+    audio_channel: Mapped[int | None] = mapped_column(Integer, nullable=True)
     evidence_quote: Mapped[str] = mapped_column(Text, nullable=False)
     source_segment_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     related_entities: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    # Titles of directly related proposals, decisions, topics, etc. Kept as
+    # meeting-local references because candidates may be extracted in different
+    # batches before all target items exist.
+    related_item_titles: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
+    # Append-only, evidence-backed changes to status and decision state. Bounded
+    # by the service to avoid unbounded JSON growth in long meetings.
+    lifecycle_history: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
     start_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     end_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    # Precise bounds of the quoted evidence, aligned to word timestamps when
+    # available. Null means only segment-level evidence timing was available.
+    evidence_start_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    evidence_end_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
     source: Mapped[str] = mapped_column(String(30), nullable=False, default="transcript")
     model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -128,6 +155,12 @@ class MeetingMemoryCursor(Base):
     last_segment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     requests_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     estimated_input_tokens_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Cost reservation uses configured public/model rates and the full output cap.
+    # It is intentionally conservative and remains charged after an interrupted call.
+    estimated_cost_usd_used: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    actual_input_tokens_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    actual_output_tokens_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    actual_cost_usd_used: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     last_incremental_enqueued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
@@ -163,6 +196,15 @@ class MemoryExtractionJob(Base):
     processed_segments: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     request_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     estimated_input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    estimated_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    actual_input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    actual_output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    actual_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    # A final job always performs one separate tail-window reconciliation after
+    # cursor ingestion catches up. The flag makes that stage restart-safe.
+    final_reconciliation_done: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)

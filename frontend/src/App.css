@@ -180,9 +180,18 @@
 .memory-item-card > p { margin: 0; color: #697790; font-size: 10.6px; line-height: 1.65; overflow-wrap: anywhere; }
 .memory-item-card blockquote { padding: 9px 10px; margin: 10px 0 0; border-left: 2px solid #aaa6f5; border-radius: 0 6px 6px 0; color: #6b7193; background: #f8f8ff; font-size: 10.1px; line-height: 1.6; }
 .memory-status-line { margin-top: 8px; color: #7c879a; font-size: 9.5px; line-height: 1.5; }
-.memory-evidence-footer { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #f0f2f7; color: #98a2b3; font-size: 9px; }
+.memory-evidence-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 10px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #f0f2f7; color: #98a2b3; font-size: 9px; }
 .memory-entity-list { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 9px; }
 .memory-entity-list span { padding: 4px 6px; border-radius: 5px; color: #65738e; background: #f2f5f9; font-size: 9px; }
+.memory-related-items { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 9px; color: #929caf; font-size: 9px; }
+.memory-related-chip { padding: 4px 6px; border-radius: 5px; color: #596d91; background: #f5f7fb; }
+.memory-lifecycle-details { margin-top: 10px; border-top: 1px solid #f0f2f7; padding-top: 8px; color: #718097; font-size: 9px; }
+.memory-lifecycle-details summary { cursor: pointer; font-weight: 700; color: #737f96; }
+.memory-lifecycle-event { padding: 8px 0 2px; border-bottom: 1px solid #f3f4f8; }
+.memory-lifecycle-event > div { display: flex; justify-content: space-between; gap: 10px; }
+.memory-lifecycle-event strong { text-transform: capitalize; color: #60708b; }
+.memory-lifecycle-event blockquote { margin-top: 6px; }
+.memory-lifecycle-event small { display: block; margin-top: 5px; color: #9aa4b3; }
 .connection-feedback { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid #e8ebf2; border-radius: 9px; color: #8490a4; background: #f9fafc; font-size: 9.5px; line-height: 1.55; }
 .feedback-dot { width: 6px; height: 6px; flex: 0 0 auto; margin-top: 3px; border-radius: 50%; background: #9da8ba; }
 

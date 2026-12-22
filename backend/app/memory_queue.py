@@ -18,10 +18,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
 from app.memory_service import (
+    FINAL_RECONCILIATION_PROMPT_SUFFIX,
     MemoryCandidate,
+    SYSTEM_PROMPT,
     _segment_to_context,
     extract_candidates,
-    save_memory_candidates,
+    save_memory_candidates_in_session,
 )
 from app.models import Meeting, MeetingMemoryCursor, MemoryExtractionJob, TranscriptSegment
 
@@ -65,6 +67,11 @@ def serialize_job(job: MemoryExtractionJob) -> dict[str, Any]:
         "processed_segments": job.processed_segments,
         "request_count": job.request_count,
         "estimated_input_tokens": job.estimated_input_tokens,
+        "estimated_cost_usd": round(float(job.estimated_cost_usd or 0.0), 8),
+        "actual_input_tokens": job.actual_input_tokens,
+        "actual_output_tokens": job.actual_output_tokens,
+        "actual_cost_usd": round(float(job.actual_cost_usd or 0.0), 8),
+        "final_reconciliation_done": bool(job.final_reconciliation_done),
         "last_error": job.last_error,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "updated_at": job.updated_at.isoformat() if job.updated_at else None,
@@ -117,7 +124,10 @@ def enqueue_memory_job(
         pending_count = int(session.scalar(
             select(func.count()).select_from(TranscriptSegment).where(*filters)
         ) or 0)
-        if pending_count == 0:
+        # A final job is also a reconciliation pass over the recent meeting tail.
+        # It must still be enqueued when incremental processing has already advanced
+        # the cursor through the latest segment.
+        if pending_count == 0 and job_type != "final":
             return None
         if job_type == "incremental" and not force:
             threshold = max(1, int(min_segments or settings.memory_incremental_min_segments))
@@ -162,12 +172,21 @@ def enqueue_memory_job(
             select(MemoryExtractionJob).where(MemoryExtractionJob.dedupe_key == dedupe_key)
         )
         if existing is not None:
-            if existing.status in {"failed", "dead"}:
+            needs_requeue = existing.status in {"failed", "dead"} or (
+                job_type == "final"
+                and existing.status == "succeeded"
+                and not existing.final_reconciliation_done
+            )
+            if needs_requeue:
                 existing.status = "queued"
                 existing.attempt_count = 0
                 existing.available_at = now
                 existing.last_error = None
+                existing.locked_at = None
+                existing.locked_by = None
                 existing.completed_at = None
+                if job_type == "final":
+                    existing.final_reconciliation_done = False
                 existing.target_created_at = latest.created_at
                 existing.target_segment_id = latest.id
                 existing.updated_at = now
@@ -197,7 +216,10 @@ def enqueue_memory_job(
             return serialize_job(job)
         except IntegrityError:
             session.rollback()
-            # A concurrent transcript callback may have won the active-job index.
+            # A concurrent callback may have inserted the active job first. Coalesce
+            # this trigger's high-water mark and priority into that winner; otherwise
+            # a late transcript segment could remain below the new job's target until
+            # another transcript callback happens to arrive.
             winner = session.scalar(
                 select(MemoryExtractionJob)
                 .where(
@@ -205,8 +227,27 @@ def enqueue_memory_job(
                     MemoryExtractionJob.status.in_(ACTIVE_STATUSES),
                 )
                 .limit(1)
+                .with_for_update()
             )
-            return serialize_job(winner) if winner is not None else None
+            if winner is None:
+                return None
+            latest_after_rollback = session.get(TranscriptSegment, latest.id)
+            changed = False
+            if latest_after_rollback is not None and (
+                latest_after_rollback.created_at, latest_after_rollback.id
+            ) > (winner.target_created_at, winner.target_segment_id):
+                winner.target_created_at = latest_after_rollback.created_at
+                winner.target_segment_id = latest_after_rollback.id
+                changed = True
+            priority = {"incremental": 0, "final": 1, "manual": 2}
+            if priority[job_type] > priority.get(winner.job_type, 0):
+                winner.job_type = job_type
+                changed = True
+            if changed:
+                winner.updated_at = utc_now()
+                session.commit()
+                session.refresh(winner)
+            return serialize_job(winner)
 
 
 def enqueue_incremental_memory_job(session_factory: sessionmaker[Session], meeting_id: str) -> dict[str, Any] | None:
@@ -278,10 +319,77 @@ def recover_stale_memory_jobs(
             else:
                 job.status = "queued"
                 job.available_at = utc_now()
+                job.completed_at = None
             recovered += 1
         if recovered:
             session.commit()
     return recovered
+
+
+def _estimate_request_input_tokens(
+    context: list[dict[str, object]],
+    *,
+    additional_system_instructions: str | None = None,
+) -> int:
+    """Estimate the complete request, including system instructions and JSON framing."""
+    payload = json.dumps({"transcript_segments": context}, ensure_ascii=False)
+    request_bytes = (
+        len((SYSTEM_PROMPT + (additional_system_instructions or "")).encode("utf-8"))
+        + len(payload.encode("utf-8"))
+        + 512  # role/schema/response-format framing and a small safety margin
+    )
+    # UTF-8 bytes / 3 intentionally overestimates typical English token density.
+    return max(1, math.ceil(request_bytes / 3))
+
+
+def _estimated_request_cost_usd(input_tokens: int) -> float:
+    input_rate = max(0.0, float(settings.memory_input_cost_per_million_tokens_usd))
+    output_rate = max(0.0, float(settings.memory_output_cost_per_million_tokens_usd))
+    output_reservation = max(512, min(8192, int(settings.memory_max_output_tokens)))
+    return (
+        max(0, int(input_tokens)) * input_rate
+        + output_reservation * output_rate
+    ) / 1_000_000
+
+
+def _actual_usage_cost_usd(input_tokens: int, output_tokens: int) -> float:
+    input_rate = max(0.0, float(settings.memory_input_cost_per_million_tokens_usd))
+    output_rate = max(0.0, float(settings.memory_output_cost_per_million_tokens_usd))
+    return (
+        max(0, int(input_tokens)) * input_rate
+        + max(0, int(output_tokens)) * output_rate
+    ) / 1_000_000
+
+
+def _is_output_truncation_error(message: str | None) -> bool:
+    value = (message or "").casefold()
+    return (
+        "max completion tokens reached" in value
+        or "max_output_tokens" in value and ("incomplete" in value or "truncat" in value)
+        or "length limit" in value and "json" in value
+    )
+
+
+def _is_structured_schema_rejection(message: str | None) -> bool:
+    value = (message or "").casefold()
+    return "json_validate_failed" in value and not _is_output_truncation_error(value)
+
+
+def _adaptive_batch_limits(
+    *, batch_segments: int, overlap_segments: int, attempt_count: int, previous_error: str | None
+) -> tuple[int, int]:
+    """Shrink persisted retry batches only after deterministic JSON truncation.
+
+    attempt_count and last_error are durable job fields, so a worker restart keeps
+    the same reduced retry window. Every smaller-context call still passes through
+    the normal durable request/token/cost reservation path.
+    """
+    if not _is_output_truncation_error(previous_error) or attempt_count <= 0:
+        return max(1, batch_segments), max(0, overlap_segments)
+    divisor = 2 ** min(attempt_count, 4)
+    reduced_batch = max(1, batch_segments // divisor)
+    reduced_overlap = min(max(0, overlap_segments), max(1, overlap_segments // divisor))
+    return reduced_batch, reduced_overlap
 
 
 def _load_next_batch(
@@ -297,6 +405,12 @@ def _load_next_batch(
         if job is None:
             return [], [], 0
         cursor = session.get(MeetingMemoryCursor, job.meeting_id)
+        batch_segments, overlap_segments = _adaptive_batch_limits(
+            batch_segments=batch_segments,
+            overlap_segments=overlap_segments,
+            attempt_count=int(job.attempt_count or 0),
+            previous_error=job.last_error,
+        )
         cursor_created_at = cursor.last_segment_created_at if cursor else None
         cursor_segment_id = cursor.last_segment_id if cursor else None
         new_filters = [
@@ -336,9 +450,8 @@ def _load_next_batch(
         overlap = list(overlap_rows)
         while selected_new:
             context = [_segment_to_context(row) for row in [*overlap, *selected_new]]
-            # UTF-8 bytes / 3 is a deliberately conservative proxy, especially for
-            # multilingual transcripts. Provider-reported usage is not available here.
-            estimate = max(1, math.ceil(len(json.dumps(context, ensure_ascii=False).encode("utf-8")) / 3))
+            # Include the system prompt and request framing, not transcript JSON alone.
+            estimate = _estimate_request_input_tokens(context)
             if estimate <= max_estimated_tokens:
                 return context, selected_new, estimate
             if len(selected_new) > 1:
@@ -350,6 +463,30 @@ def _load_next_batch(
             # A single new segment alone is larger than the configured request cap.
             return context, selected_new, estimate
         return [], [], 0
+
+
+def _load_final_reconciliation_context(
+    session_factory: sessionmaker[Session],
+    job_id: str,
+    *,
+    limit: int,
+) -> tuple[str | None, list[dict[str, object]]]:
+    """Load the bounded meeting tail for a final no-new-segments reconciliation."""
+    with session_factory() as session:
+        job = session.get(MemoryExtractionJob, job_id)
+        if job is None:
+            return None, []
+        rows = list(session.scalars(
+            select(TranscriptSegment)
+            .where(
+                TranscriptSegment.meeting_id == job.meeting_id,
+                _at_or_before_target(job.target_created_at, job.target_segment_id),
+            )
+            .order_by(TranscriptSegment.created_at.desc(), TranscriptSegment.id.desc())
+            .limit(max(1, limit))
+        ).all())
+        rows.reverse()
+        return job.meeting_id, [_segment_to_context(row) for row in rows]
 
 
 def _set_job_terminal(session: Session, job: MemoryExtractionJob, status: str, message: str | None = None) -> None:
@@ -385,7 +522,12 @@ async def process_claimed_memory_job(
     base_url: str,
     worker_id: str | None = None,
 ) -> dict[str, Any]:
-    """Process one bounded provider request and advance the cursor if lease is owned."""
+    """Process one bounded extraction request under a fenced worker lease.
+
+    Final jobs have two durable stages: ingest all new transcript rows, then make
+    one separate pass over the latest transcript window even when the cursor is
+    already current. This lets the extractor reconcile the end-of-meeting state.
+    """
     context, new_rows, estimated_tokens = _load_next_batch(
         session_factory,
         job_id,
@@ -393,20 +535,91 @@ async def process_claimed_memory_job(
         overlap_segments=max(0, int(settings.memory_context_overlap_segments)),
         max_estimated_tokens=max(256, int(settings.memory_max_estimated_tokens_per_request)),
     )
+    final_reconciliation = False
     if not new_rows:
         with session_factory() as session:
             job = _get_owned_job_for_update(session, job_id, worker_id)
             if job is None:
                 return {"status": "lease_lost" if worker_id is not None else "missing"}
-            _set_job_terminal(session, job, "succeeded")
+            final_reconciliation = (
+                job.job_type == "final" and not job.final_reconciliation_done
+            )
+            meeting_id = job.meeting_id
             session.commit()
-            return serialize_job(job)
+
+        if final_reconciliation:
+            with session_factory() as session:
+                retry_job = session.get(MemoryExtractionJob, job_id)
+                retry_attempt_count = int(retry_job.attempt_count or 0) if retry_job else 0
+                retry_error = retry_job.last_error if retry_job else None
+            configured_tail_limit = max(
+                12,
+                min(
+                    50,
+                    max(1, int(settings.memory_batch_segments))
+                    + max(0, int(settings.memory_context_overlap_segments)),
+                ),
+            )
+            context_limit, _ = _adaptive_batch_limits(
+                batch_segments=configured_tail_limit,
+                overlap_segments=0,
+                attempt_count=retry_attempt_count,
+                previous_error=retry_error,
+            )
+            _, context = _load_final_reconciliation_context(
+                session_factory, job_id, limit=context_limit
+            )
+            # Keep final reconciliation within the same per-request estimate cap.
+            request_limit = max(256, int(settings.memory_max_estimated_tokens_per_request))
+            while context and len(context) > 1:
+                estimated_tokens = _estimate_request_input_tokens(
+                    context,
+                    additional_system_instructions=FINAL_RECONCILIATION_PROMPT_SUFFIX,
+                )
+                if estimated_tokens <= request_limit:
+                    break
+                context = context[1:]
+            estimated_tokens = (
+                _estimate_request_input_tokens(
+                    context,
+                    additional_system_instructions=FINAL_RECONCILIATION_PROMPT_SUFFIX,
+                )
+                if context else 0
+            )
+            if not context:
+                with session_factory() as session:
+                    job = _get_owned_job_for_update(session, job_id, worker_id)
+                    if job is None:
+                        return {"status": "lease_lost" if worker_id is not None else "missing"}
+                    job.final_reconciliation_done = True
+                    _set_job_terminal(session, job, "succeeded")
+                    session.commit()
+                    return serialize_job(job)
+        else:
+            with session_factory() as session:
+                job = _get_owned_job_for_update(session, job_id, worker_id)
+                if job is None:
+                    return {"status": "lease_lost" if worker_id is not None else "missing"}
+                _set_job_terminal(session, job, "succeeded")
+                session.commit()
+                return serialize_job(job)
+    else:
+        with session_factory() as session:
+            job = session.get(MemoryExtractionJob, job_id)
+            if job is None:
+                return {"status": "missing"}
+            meeting_id = job.meeting_id
 
     if estimated_tokens > max(256, int(settings.memory_max_estimated_tokens_per_request)):
         with session_factory() as session:
             job = _get_owned_job_for_update(session, job_id, worker_id)
             if job is not None:
-                _set_job_terminal(session, job, "dead", "A single transcript segment exceeds the per-request estimated token budget.")
+                _set_job_terminal(
+                    session,
+                    job,
+                    "dead",
+                    "A transcript batch exceeds the per-request estimated token budget.",
+                )
                 session.commit()
                 return serialize_job(job)
         return {"status": "lease_lost" if worker_id is not None else "missing"}
@@ -415,6 +628,8 @@ async def process_claimed_memory_job(
         job = _get_owned_job_for_update(session, job_id, worker_id)
         if job is None:
             return {"status": "lease_lost" if worker_id is not None else "missing"}
+        if final_reconciliation and (job.job_type != "final" or job.final_reconciliation_done):
+            return {"status": "lease_lost" if worker_id is not None else "stale_stage"}
         cursor = session.get(MeetingMemoryCursor, job.meeting_id)
         if cursor is None:
             cursor = MeetingMemoryCursor(meeting_id=job.meeting_id)
@@ -422,6 +637,8 @@ async def process_claimed_memory_job(
             session.flush()
         max_requests = max(1, int(settings.memory_max_requests_per_meeting))
         max_tokens = max(256, int(settings.memory_max_estimated_tokens_per_meeting))
+        max_cost = max(0.0, float(settings.memory_max_estimated_cost_usd_per_meeting))
+        request_cost_reservation = _estimated_request_cost_usd(estimated_tokens)
         if cursor.requests_used >= max_requests:
             _set_job_terminal(session, job, "dead", "Per-meeting memory request budget exhausted.")
             session.commit()
@@ -430,51 +647,78 @@ async def process_claimed_memory_job(
             _set_job_terminal(session, job, "dead", "Per-meeting estimated input-token budget exhausted.")
             session.commit()
             return serialize_job(job)
-        # Reserve before the network call so a process crash cannot reset cost accounting.
+        if max_cost > 0 and cursor.estimated_cost_usd_used + request_cost_reservation > max_cost + 1e-12:
+            _set_job_terminal(session, job, "dead", "Per-meeting estimated provider-cost budget exhausted.")
+            session.commit()
+            return serialize_job(job)
+        # Reserve before the network call so a process crash or retry cannot reset
+        # request/token/cost accounting. Failed calls conservatively retain the reserve.
         cursor.requests_used += 1
         cursor.estimated_input_tokens_used += estimated_tokens
+        cursor.estimated_cost_usd_used += request_cost_reservation
         cursor.updated_at = utc_now()
         job.request_count += 1
         job.estimated_input_tokens += estimated_tokens
+        job.estimated_cost_usd += request_cost_reservation
         job.updated_at = utc_now()
         session.commit()
         meeting_id = job.meeting_id
 
-    try:
-        candidates: list[MemoryCandidate] = await extract_candidates(
-            context,
-            api_key=api_key,
-            model=model,
-            base_url=base_url,
-            max_output_tokens=settings.memory_max_output_tokens,
-        )
-        saved = save_memory_candidates(
-            session_factory,
+    candidates: list[MemoryCandidate] = await extract_candidates(
+        context,
+        api_key=api_key,
+        model=model,
+        base_url=base_url,
+        max_output_tokens=settings.memory_max_output_tokens,
+        additional_system_instructions=(
+            FINAL_RECONCILIATION_PROMPT_SUFFIX if final_reconciliation else None
+        ),
+    )
+
+    actual_input_tokens = getattr(candidates, "input_tokens", None)
+    actual_output_tokens = getattr(candidates, "output_tokens", None)
+    usage_available = actual_input_tokens is not None and actual_output_tokens is not None
+    actual_cost = (
+        _actual_usage_cost_usd(actual_input_tokens, actual_output_tokens)
+        if usage_available else 0.0
+    )
+
+    with session_factory() as session:
+        job = _get_owned_job_for_update(session, job_id, worker_id)
+        if job is None:
+            # The lease may have expired while the provider was running. Do not let
+            # a stale worker persist candidates or move the cursor.
+            return {"status": "lease_lost"}
+        cursor = session.get(MeetingMemoryCursor, meeting_id)
+        if cursor is None:
+            cursor = MeetingMemoryCursor(meeting_id=meeting_id)
+            session.add(cursor)
+            session.flush()
+
+        # Persist evidence-backed items, cursor advancement, usage and final-stage
+        # completion in one transaction. A crash cannot leave the queue state ahead
+        # of the records it describes.
+        saved = save_memory_candidates_in_session(
+            session,
             meeting_id,
             context,
             candidates,
             model_name=model,
         )
-    except Exception:
-        raise
+        if new_rows:
+            last_new = new_rows[-1]
+            cursor.last_segment_created_at = last_new.created_at
+            cursor.last_segment_id = last_new.id
+            cursor.updated_at = utc_now()
+            job.processed_segments += len(new_rows)
+        if usage_available:
+            cursor.actual_input_tokens_used += int(actual_input_tokens)
+            cursor.actual_output_tokens_used += int(actual_output_tokens)
+            cursor.actual_cost_usd_used += actual_cost
+            job.actual_input_tokens += int(actual_input_tokens)
+            job.actual_output_tokens += int(actual_output_tokens)
+            job.actual_cost_usd += actual_cost
 
-    last_new = new_rows[-1]
-    with session_factory() as session:
-        job = _get_owned_job_for_update(session, job_id, worker_id)
-        cursor = session.get(MeetingMemoryCursor, meeting_id)
-        if job is None:
-            # A different worker owns the lease now. Saved candidates are idempotent;
-            # leave cursor advancement to the current owner.
-            return {"status": "lease_lost"}
-        if cursor is None:
-            return {"status": "missing"}
-        # Saving candidates happens before cursor advance. If the process dies between
-        # these commits, the same batch may be retried, but the MemoryItem unique key
-        # makes the upsert idempotent.
-        cursor.last_segment_created_at = last_new.created_at
-        cursor.last_segment_id = last_new.id
-        cursor.updated_at = utc_now()
-        job.processed_segments += len(new_rows)
         job.attempt_count = 0
         job.last_error = None
         job.locked_at = None
@@ -493,7 +737,19 @@ async def process_claimed_memory_job(
         remaining = int(session.scalar(
             select(func.count()).select_from(TranscriptSegment).where(*remaining_filters)
         ) or 0)
+
         if remaining:
+            # A delayed final transcript flush may have extended the active job's
+            # high-water mark while the provider request was in flight.
+            job.status = "queued"
+            job.available_at = utc_now()
+            job.completed_at = None
+        elif final_reconciliation:
+            job.final_reconciliation_done = True
+            _set_job_terminal(session, job, "succeeded")
+        elif job.job_type == "final" and not job.final_reconciliation_done:
+            # Ingestion caught up. Queue one distinct reconciliation pass over the
+            # meeting tail, even when the cursor now equals the final high-water row.
             job.status = "queued"
             job.available_at = utc_now()
             job.completed_at = None
@@ -519,11 +775,32 @@ def retry_memory_job(
         job.locked_at = None
         job.locked_by = None
         job.updated_at = utc_now()
-        if job.attempt_count >= job.max_attempts:
-            _set_job_terminal(session, job, "dead", job.last_error)
+        if _is_structured_schema_rejection(job.last_error):
+            # Retrying an unsupported/invalid schema unchanged cannot help and
+            # needlessly consumes the meeting's request and spend budgets.
+            _set_job_terminal(
+                session, job, "dead",
+                "Provider rejected the structured-output schema; verify model/schema compatibility. "
+                + job.last_error,
+            )
+        elif job.attempt_count >= job.max_attempts:
+            message = job.last_error
+            if _is_output_truncation_error(message):
+                message = (
+                    "Structured output still exceeded the completion-token budget after adaptive batch reduction. "
+                    "Increase MEMORY_MAX_OUTPUT_TOKENS or reduce MEMORY_BATCH_SEGMENTS. Original provider error: "
+                    + message
+                )
+            _set_job_terminal(session, job, "dead", message)
         else:
             job.status = "queued"
-            delay = min(30 * (2 ** max(0, job.attempt_count - 1)), 900)
+            # Token truncation is deterministic for the same context. Requeue
+            # promptly; the next durable attempt halves the transcript batch.
+            delay = (
+                2
+                if _is_output_truncation_error(job.last_error)
+                else min(30 * (2 ** max(0, job.attempt_count - 1)), 900)
+            )
             job.available_at = utc_now() + timedelta(seconds=delay)
         session.commit()
 

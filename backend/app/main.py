@@ -270,9 +270,19 @@ def _memory_schema_ready(bind=engine) -> bool:
 
 
 def _memory_queue_schema_ready(bind=engine) -> bool:
+    """Check required queue/cursor columns, not just the table names."""
     try:
         inspector = sqlalchemy_inspect(bind)
-        return inspector.has_table("memory_extraction_jobs") and inspector.has_table("meeting_memory_cursors")
+        if not inspector.has_table("memory_extraction_jobs") or not inspector.has_table("meeting_memory_cursors"):
+            return False
+        expected = {
+            "memory_extraction_jobs": {column.name for column in MemoryExtractionJob.__table__.columns},
+            "meeting_memory_cursors": {column.name for column in MeetingMemoryCursor.__table__.columns},
+        }
+        return all(
+            columns.issubset({column["name"] for column in inspector.get_columns(table_name)})
+            for table_name, columns in expected.items()
+        )
     except SQLAlchemyError:
         logger.exception("Could not inspect the persistent memory queue schema")
         return False
@@ -1068,6 +1078,14 @@ def memory_status() -> dict[str, object]:
         ),
         "max_requests_per_meeting": settings.memory_max_requests_per_meeting,
         "max_estimated_tokens_per_meeting": settings.memory_max_estimated_tokens_per_meeting,
+        "max_estimated_cost_usd_per_meeting": settings.memory_max_estimated_cost_usd_per_meeting,
+        "max_output_tokens": settings.memory_max_output_tokens,
+        "reasoning_effort": (
+            "low" if settings.memory_provider == "groq" and settings.memory_model.lower().startswith("openai/gpt-oss-")
+            else "provider_default"
+        ),
+        "input_cost_per_million_tokens_usd": settings.memory_input_cost_per_million_tokens_usd,
+        "output_cost_per_million_tokens_usd": settings.memory_output_cost_per_million_tokens_usd,
         "message": message,
     }
 
@@ -1178,6 +1196,10 @@ def meeting_memory_extraction_status(
             "cursor_segment_id": cursor.last_segment_id if cursor else None,
             "requests_used": cursor.requests_used if cursor else 0,
             "estimated_input_tokens_used": cursor.estimated_input_tokens_used if cursor else 0,
+            "estimated_cost_usd_used": round(float(cursor.estimated_cost_usd_used or 0.0), 8) if cursor else 0.0,
+            "actual_input_tokens_used": cursor.actual_input_tokens_used if cursor else 0,
+            "actual_output_tokens_used": cursor.actual_output_tokens_used if cursor else 0,
+            "actual_cost_usd_used": round(float(cursor.actual_cost_usd_used or 0.0), 8) if cursor else 0.0,
             "message": (
                 latest.last_error if latest.status == "dead" and latest.last_error
                 else "Meeting memory is processing in the background." if latest.status in {"queued", "processing"}

@@ -3,7 +3,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, func
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -1031,3 +1031,219 @@ def test_meeting_qna_rejects_blank_question(client) -> None:
     meeting = create_session(client, "Blank question")
     response = client.post(f"/api/meetings/{meeting['id']}/ask", json={"question": "   "})
     assert response.status_code == 422
+
+
+def test_memory_evidence_uses_quote_bearing_speaker_and_audio_channel(client: TestClient) -> None:
+    from app.memory_service import MemoryCandidate, save_memory_candidates
+
+    meeting = create_session(client, "Quote-level provenance")
+    factory = app.dependency_overrides[get_session_factory]()
+    with factory() as session:
+        remote = TranscriptSegment(
+            meeting_id=meeting["id"],
+            text="The remote participant proposed PostgreSQL for the next release.",
+            start_seconds=10.0,
+            end_seconds=12.0,
+            speaker_id=2,
+            audio_channel=0,
+        )
+        local = TranscriptSegment(
+            meeting_id=meeting["id"],
+            text="I will benchmark that option before Friday.",
+            start_seconds=13.0,
+            end_seconds=14.5,
+            speaker_id=0,
+            audio_channel=1,
+        )
+        session.add_all([remote, local])
+        session.commit()
+        session.refresh(remote)
+        session.refresh(local)
+
+    context = [
+        {"id": seg.id, "start_seconds": seg.start_seconds, "end_seconds": seg.end_seconds,
+         "speaker_id": seg.speaker_id, "audio_channel": seg.audio_channel, "text": seg.text}
+        for seg in (remote, local)
+    ]
+    saved = save_memory_candidates(
+        factory,
+        meeting["id"],
+        context,
+        [MemoryCandidate(
+            item_type="proposal",
+            title="Use PostgreSQL for the next release",
+            content="A remote participant proposed PostgreSQL for the next release.",
+            status="proposed",
+            owner=None,
+            evidence_quote="The remote participant proposed PostgreSQL for the next release.",
+            source_segment_ids=[remote.id, local.id],
+            related_entities=["PostgreSQL"],
+            confidence=0.9,
+        )],
+        model_name="test-model",
+    )
+
+    assert len(saved) == 1
+    assert saved[0]["source_segment_ids"] == [remote.id, local.id]
+    assert saved[0]["evidence_segment_ids"] == [remote.id]
+    assert saved[0]["speaker_id"] == 2
+    assert saved[0]["audio_channel"] == 0
+    assert saved[0]["start_seconds"] == 10.0
+    assert saved[0]["end_seconds"] == 14.5
+
+
+def test_memory_evidence_quote_spanning_segments_keeps_both_evidence_ids(client: TestClient) -> None:
+    from app.memory_service import MemoryCandidate, save_memory_candidates
+
+    meeting = create_session(client, "Evidence across split transcript")
+    factory = app.dependency_overrides[get_session_factory]()
+    with factory() as session:
+        first = TranscriptSegment(
+            meeting_id=meeting["id"], text="We have decided to use PostgreSQL",
+            start_seconds=20.0, end_seconds=21.0, speaker_id=1, audio_channel=0,
+        )
+        second = TranscriptSegment(
+            meeting_id=meeting["id"], text="for the production database.",
+            start_seconds=21.1, end_seconds=22.0, speaker_id=1, audio_channel=0,
+        )
+        session.add_all([first, second])
+        session.commit()
+        session.refresh(first)
+        session.refresh(second)
+
+    context = [
+        {"id": seg.id, "start_seconds": seg.start_seconds, "end_seconds": seg.end_seconds,
+         "speaker_id": seg.speaker_id, "audio_channel": seg.audio_channel, "text": seg.text}
+        for seg in (first, second)
+    ]
+    saved = save_memory_candidates(
+        factory,
+        meeting["id"],
+        context,
+        [MemoryCandidate(
+            item_type="decision", title="Production database selection",
+            content="The team decided to use PostgreSQL for production.",
+            status="accepted", decision_state="decided", owner=None,
+            evidence_quote="We have decided to use PostgreSQL for the production database.",
+            source_segment_ids=[first.id, second.id], related_entities=["PostgreSQL"], confidence=0.95,
+        )],
+        model_name="test-model",
+    )
+
+    assert len(saved) == 1
+    assert saved[0]["evidence_segment_ids"] == [first.id, second.id]
+    assert saved[0]["speaker_id"] == 1
+    assert saved[0]["audio_channel"] == 0
+
+
+def test_memory_candidate_with_any_unknown_source_segment_is_rejected(client: TestClient) -> None:
+    from app.memory_service import MemoryCandidate, save_memory_candidates
+
+    meeting = create_session(client, "Invalid source reference")
+    factory = app.dependency_overrides[get_session_factory]()
+    with factory() as session:
+        segment = TranscriptSegment(
+            meeting_id=meeting["id"], text="The release review is on Friday.",
+            start_seconds=1.0, end_seconds=2.0, speaker_id=0, audio_channel=0,
+        )
+        session.add(segment)
+        session.commit()
+        session.refresh(segment)
+
+    saved = save_memory_candidates(
+        factory,
+        meeting["id"],
+        [{"id": segment.id, "start_seconds": 1.0, "end_seconds": 2.0,
+          "speaker_id": 0, "audio_channel": 0, "text": segment.text}],
+        [MemoryCandidate(
+            item_type="event", title="Release review", content="The release review is scheduled for Friday.",
+            status="active", owner=None, evidence_quote="The release review is on Friday.",
+            source_segment_ids=[segment.id, "not-a-segment-from-this-meeting"],
+            related_entities=[], confidence=0.9,
+        )],
+        model_name="test-model",
+    )
+
+    assert saved == []
+    assert client.get(f"/api/meetings/{meeting['id']}/memory").json() == []
+
+
+def test_memory_candidate_upsert_remains_idempotent(client: TestClient) -> None:
+    from app.memory_service import MemoryCandidate, save_memory_candidates
+    from app.models import MemoryItem
+    from sqlalchemy import select
+
+    meeting = create_session(client, "Idempotent memory item")
+    factory = app.dependency_overrides[get_session_factory]()
+    with factory() as session:
+        segment = TranscriptSegment(
+            meeting_id=meeting["id"], text="We will review the onboarding flow next Monday.",
+            start_seconds=3.0, end_seconds=4.5, speaker_id=1, audio_channel=0,
+        )
+        session.add(segment)
+        session.commit()
+        session.refresh(segment)
+
+    context = [{"id": segment.id, "start_seconds": segment.start_seconds,
+                "end_seconds": segment.end_seconds, "speaker_id": segment.speaker_id,
+                "audio_channel": segment.audio_channel, "text": segment.text}]
+    candidate = MemoryCandidate(
+        item_type="action_item", title="Review onboarding flow",
+        content="Review the onboarding flow next Monday.", status="open", owner=None,
+        evidence_quote="We will review the onboarding flow next Monday.",
+        source_segment_ids=[segment.id], related_entities=["onboarding"], confidence=0.9,
+    )
+
+    first = save_memory_candidates(factory, meeting["id"], context, [candidate], model_name="test-model")
+    second = save_memory_candidates(factory, meeting["id"], context, [candidate], model_name="test-model")
+
+    assert first[0]["id"] == second[0]["id"]
+    with factory() as session:
+        count = session.scalar(select(func.count()).select_from(MemoryItem).where(MemoryItem.meeting_id == meeting["id"]))
+        assert count == 1
+
+
+def test_memory_quote_cannot_bridge_an_uncited_transcript_segment(client: TestClient) -> None:
+    from app.memory_service import MemoryCandidate, save_memory_candidates
+
+    meeting = create_session(client, "Evidence must be contiguous")
+    factory = app.dependency_overrides[get_session_factory]()
+    with factory() as session:
+        first = TranscriptSegment(
+            meeting_id=meeting["id"], text="We approved the", start_seconds=1.0,
+            end_seconds=1.5, speaker_id=0, audio_channel=0,
+        )
+        middle = TranscriptSegment(
+            meeting_id=meeting["id"], text="draft, but not the final plan.", start_seconds=1.6,
+            end_seconds=2.0, speaker_id=1, audio_channel=0,
+        )
+        last = TranscriptSegment(
+            meeting_id=meeting["id"], text="Friday deployment.", start_seconds=2.1,
+            end_seconds=2.5, speaker_id=0, audio_channel=0,
+        )
+        session.add_all([first, middle, last])
+        session.commit()
+        for segment in (first, middle, last):
+            session.refresh(segment)
+
+    context = [
+        {"id": seg.id, "start_seconds": seg.start_seconds, "end_seconds": seg.end_seconds,
+         "speaker_id": seg.speaker_id, "audio_channel": seg.audio_channel, "text": seg.text}
+        for seg in (first, middle, last)
+    ]
+    saved = save_memory_candidates(
+        factory,
+        meeting["id"],
+        context,
+        [MemoryCandidate(
+            item_type="decision", title="Friday deployment approved",
+            content="The team approved the Friday deployment.", status="accepted",
+            decision_state="decided", owner=None,
+            evidence_quote="We approved the Friday deployment.",
+            # Omitting the intervening transcript segment must invalidate this quote.
+            source_segment_ids=[first.id, last.id], related_entities=[], confidence=0.99,
+        )],
+        model_name="test-model",
+    )
+
+    assert saved == []

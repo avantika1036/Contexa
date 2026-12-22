@@ -57,6 +57,20 @@ type MemoryItemType =
   | "person"
   | "entity";
 
+type MemoryLifecycleEvent = {
+  field: string;
+  from: string | null;
+  to: string | null;
+  recorded_at: string;
+  evidence_quote: string;
+  evidence_segment_ids: string[];
+  speaker_id: number | null;
+  audio_channel: number | null;
+  start_seconds: number;
+  end_seconds: number;
+  confidence: number;
+};
+
 type MemoryItem = {
   id: string;
   meeting_id: string;
@@ -66,10 +80,16 @@ type MemoryItem = {
   status: string;
   decision_state: "proposed" | "discussing" | "tentative" | "decided" | null;
   owner: string | null;
+  due_date_text?: string | null;
+  stance?: "supporting" | "opposing" | "neutral" | null;
   speaker_id: number | null;
+  evidence_segment_ids?: string[];
+  audio_channel?: number | null;
   evidence_quote: string;
   source_segment_ids: string[];
   related_entities: string[];
+  related_item_titles?: string[];
+  lifecycle_history?: MemoryLifecycleEvent[];
   start_seconds: number;
   end_seconds: number;
   confidence: number;
@@ -1388,7 +1408,10 @@ function App() {
 
 
   function openTranscriptEvidence(item: MemoryItem) {
-    const sourceSegment = transcriptSegments.find((segment) => item.source_segment_ids.includes(segment.id));
+    const evidenceIds = item.evidence_segment_ids?.length
+      ? item.evidence_segment_ids
+      : item.source_segment_ids;
+    const sourceSegment = transcriptSegments.find((segment) => evidenceIds.includes(segment.id));
     const fallbackSegment = transcriptSegments.reduce<TranscriptSegment | null>((closest, segment) => {
       if (!closest) return segment;
       return Math.abs(segment.start_seconds - item.start_seconds) < Math.abs(closest.start_seconds - item.start_seconds)
@@ -1874,7 +1897,7 @@ function App() {
                 
                 {memoryMessage && <p className="memory-feedback" role="status">{memoryMessage}</p>}
                 {selectedMemoryItems.length === 0 && <div className="transcript-empty"><span className="empty-symbol">✳</span><strong>No memory items yet</strong><p>Memory appears after the meeting is processed.</p></div>}
-                {selectedMemoryItems.map((item) => <article className="memory-item-card" key={item.id}><div className="memory-card-top"><span className={`memory-type-tag type-${item.item_type}`}>{item.item_type.replaceAll("_", " ")}</span><time>{formatTranscriptTime(item.start_seconds)}–{formatTranscriptTime(item.end_seconds)}</time></div><h4>{item.title}</h4><p>{item.content}</p>{(item.owner || item.decision_state) && <div className="memory-status-line">{item.decision_state ? `Decision state: ${item.decision_state}` : ""}{item.decision_state && item.owner ? " · " : ""}{item.owner ? `Owner: ${item.owner}` : ""}</div>}<blockquote>{item.evidence_quote}</blockquote><div className="memory-evidence-footer"><span>Status: {item.status}{item.decision_state ? ` · ${item.decision_state}` : ""}</span><span>{item.source_segment_ids.length} source segment{item.source_segment_ids.length === 1 ? "" : "s"}</span></div>{item.related_entities.length > 0 && <div className="memory-entity-list">{item.related_entities.map((entity) => <span key={entity}>{entity}</span>)}</div>}</article>)}
+                {selectedMemoryItems.map((item) => <article className="memory-item-card" key={item.id}><div className="memory-card-top"><span className={`memory-type-tag type-${item.item_type}`}>{item.item_type.replaceAll("_", " ")}</span><time>{formatTranscriptTime(item.start_seconds)}–{formatTranscriptTime(item.end_seconds)}</time></div><h4>{item.title}</h4><p>{item.content}</p>{(item.owner || item.decision_state || item.due_date_text || item.stance) && <div className="memory-status-line">{item.decision_state ? `Decision state: ${item.decision_state}` : ""}{item.decision_state && (item.owner || item.due_date_text || item.stance) ? " · " : ""}{item.owner ? `Owner: ${item.owner}` : ""}{item.owner && (item.due_date_text || item.stance) ? " · " : ""}{item.due_date_text ? `Due: ${item.due_date_text}` : ""}{item.due_date_text && item.stance ? " · " : ""}{item.stance ? `Argument: ${item.stance}` : ""}</div>}<blockquote>{item.evidence_quote}</blockquote><div className="memory-evidence-footer"><span>Status: {item.status}{item.decision_state ? ` · ${item.decision_state}` : ""}</span><span>{item.source_segment_ids.length} source segment{item.source_segment_ids.length === 1 ? "" : "s"}</span><span>{item.audio_channel === 1 ? "You · microphone" : item.audio_channel === 0 ? (item.speaker_id === null ? "Meeting participant" : `Meeting speaker ${item.speaker_id + 1}`) : item.speaker_id === null ? "Speaker not identified" : `Speaker ${item.speaker_id + 1}`}</span></div>{item.related_entities.length > 0 && <div className="memory-entity-list">{item.related_entities.map((entity) => <span key={entity}>{entity}</span>)}</div>}{Boolean(item.related_item_titles?.length) && <div className="memory-related-items"><span>Related memory</span>{item.related_item_titles?.map((title) => <span className="memory-related-chip" key={title}>{title}</span>)}</div>}{Boolean(item.lifecycle_history?.length) && <details className="memory-lifecycle-details"><summary>Lifecycle history ({item.lifecycle_history?.length})</summary>{item.lifecycle_history?.slice(-8).map((event, index) => <div className="memory-lifecycle-event" key={`${event.field}-${event.recorded_at}-${index}`}><div><strong>{event.field.replaceAll("_", " ")}</strong><span>{event.from ?? "New"} → {event.to ?? "Unknown"}</span></div><blockquote>{event.evidence_quote}</blockquote><small>{event.speaker_id === null ? "Speaker unknown" : `Speaker ${event.speaker_id + 1}`} · {event.audio_channel === 0 ? "Meeting audio" : event.audio_channel === 1 ? "Microphone" : "Channel unknown"} · {formatTranscriptTime(event.start_seconds)}</small></div>)}</details>}</article>)}
               </div>}
             </section>
 

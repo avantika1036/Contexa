@@ -41,7 +41,14 @@ class Settings(BaseSettings):
     memory_max_requests_per_meeting: int = 24
     memory_max_estimated_tokens_per_meeting: int = 60000
     memory_max_estimated_tokens_per_request: int = 6000
-    memory_max_output_tokens: int = 1600
+    # GPT-OSS output limits include reasoning tokens; reserve enough room for the
+    # structured JSON while using low reasoning effort for extraction.
+    memory_max_output_tokens: int = 4096
+    # Conservative public list-price defaults for Groq openai/gpt-oss-120b.
+    # Override these when changing provider/model or when provider pricing changes.
+    memory_input_cost_per_million_tokens_usd: float = 0.33
+    memory_output_cost_per_million_tokens_usd: float = 0.71
+    memory_max_estimated_cost_usd_per_meeting: float = 0.10
     memory_job_max_attempts: int = 4
     memory_job_lease_seconds: int = 180
     memory_worker_poll_seconds: float = 2.0
