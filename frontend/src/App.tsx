@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import "./App.css";
 
-type TabId = "ask" | "transcript" | "catchup" | "topic" | "decisions" | "memory";
+type TabId = "ask" | "transcript" | "catchup" | "lost" | "topic" | "decisions" | "memory";
+type ThemePreference = "system" | "light" | "dark";
 type ConnectionStatus = "connecting" | "connected" | "disconnected";
 type AudioSource = "tab" | "desktop" | "microphone" | "desktop_auto" | "web_auto";
 type MeetingStatus = "active" | "ended";
@@ -183,16 +184,33 @@ type ServerMessage = {
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const WS_BASE = (import.meta.env.VITE_WS_BASE_URL || "").replace(/\/$/, "");
 const isDesktopApp = new URLSearchParams(window.location.search).get("desktop") === "1";
+const MEETINGS_PAGE_SIZE = 50;
+const MEETINGS_PREFETCH_LIMIT = 101; // 100 cached rows plus one sentinel to detect an exact 100-meeting end.
+const CATCH_UP_PROMPT = "Catch me up on the last five minutes of this meeting as a chronological briefing. Explain what the group discussed, what changed or was proposed, which decisions were reached, action items with explicit owners/deadlines, and unresolved questions. Focus on the missed interval rather than explaining one topic in depth.";
+const LOST_CONTEXT_PROMPT = "I'm joining the discussion now and I'm lost. Identify the latest/current topic and explain the specific issue being worked through. Give me the minimum earlier context needed to understand why this topic came up, connect relevant earlier decisions or proposals, explain meeting-specific terms plainly, and finish with the question or decision currently pending. Do not give me a generic chronological recap of the last few minutes or the whole meeting.";
 
 const tabs: { id: TabId; label: string }[] = [
   { id: "ask", label: "Ask Contexa" },
   { id: "transcript", label: "Transcript" },
   { id: "catchup", label: "Catch me up" },
+  { id: "lost", label: "I'm lost" },
   { id: "topic", label: "Current topic" },
   { id: "decisions", label: "Key decisions" },
   { id: "memory", label: "Memory" },
 ];
 
+
+// Hide internal transcript identifiers and old quote/ID asides in saved answers.
+function stripInternalTranscriptIds(value: string): string {
+  const uuid = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+  return value
+    .replace(new RegExp("\\s*\\([^)]*" + uuid.source + "[^)]*\\)", "gi"), "")
+    .replace(new RegExp("\\s*\\[?" + uuid.source + "\\]?", "gi"), "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/\(\s*\)/g, "")
+    .trim();
+}
 
 function formatTranscriptTime(seconds: number): string {
   const safeSeconds = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
@@ -225,9 +243,22 @@ type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   broaderContext?: string | null;
+  researchSummary?: string | null;
+  externalSources?: { title: string; url: string; snippet: string }[];
   evidence?: ChatEvidence[];
-  scope?: "meeting" | "broader";
+  scope?: "meeting" | "broader" | "research";
+  intent?: "question" | "catch_up" | "lost";
+  retrievalMode?: string;
   error?: boolean;
+};
+
+type ContextOverview = {
+  meeting_id: string;
+  duration_seconds: number;
+  current_topic: MemoryItem | null;
+  recent_decisions: MemoryItem[];
+  active_action_items: MemoryItem[];
+  unresolved_questions: MemoryItem[];
 };
 
 type OverviewListCardProps = {
@@ -238,11 +269,13 @@ type OverviewListCardProps = {
   onViewAll: () => void;
   onOpenEvidence: (item: MemoryItem) => void;
   wide?: boolean;
+  tone?: "decision" | "action";
 };
 
-function OverviewListCard({ title, count, items, emptyText, onViewAll, onOpenEvidence, wide = false }: OverviewListCardProps) {
+function OverviewListCard({ title, count, items, emptyText, onViewAll, onOpenEvidence, wide = false, tone }: OverviewListCardProps) {
+  const toneClass = tone ? `overview-list-card--${tone}` : "";
   return (
-    <section className={`overview-card overview-list-card ${wide ? "overview-card-wide" : ""}`}>
+    <section className={`overview-card overview-list-card ${wide ? "overview-card-wide" : ""} ${toneClass}`}>
       <div className="overview-card-heading">
         <div><h3>{title}</h3><span className="overview-count">{count}</span></div>
         <button type="button" className="text-action" onClick={onViewAll}>View all <span>→</span></button>
@@ -261,7 +294,167 @@ function OverviewListCard({ title, count, items, emptyText, onViewAll, onOpenEvi
   );
 }
 
+function getInitialThemePreference(): ThemePreference {
+  try {
+    const stored = window.localStorage.getItem("contexa-theme-preference");
+    return stored === "light" || stored === "dark" || stored === "system" ? stored : "system";
+  } catch {
+    return "system";
+  }
+}
+
+function ThemeModeSelect({ value, onChange }: { value: ThemePreference; onChange: (value: ThemePreference) => void }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const options: { value: ThemePreference; label: string; description: string }[] = [
+    { value: "system", label: "System", description: "Follow Windows appearance" },
+    { value: "light", label: "Light", description: "Soft, bright workspace" },
+    { value: "dark", label: "Dark", description: "Slate-blue workspace" },
+  ];
+  const selected = options.find((option) => option.value === value) ?? { value: "system" as ThemePreference, label: "System", description: "Follow Windows appearance" };
+
+  useEffect(() => {
+    if (!open) return;
+    const selectedOption = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]');
+    selectedOption?.focus({ preventScroll: true });
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      const menu = menuRef.current;
+      if (!menu) return;
+      const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
+      if (!items.length) return;
+      const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+      const nextIndex = event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : event.key === "ArrowDown"
+            ? (currentIndex + 1 + items.length) % items.length
+            : (currentIndex - 1 + items.length) % items.length;
+      event.preventDefault();
+      items[nextIndex].focus();
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  const chooseTheme = (next: ThemePreference) => {
+    onChange(next);
+    setOpen(false);
+    requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
+  };
+
+  return (
+    <div className={`theme-picker${open ? " is-open" : ""}`} ref={rootRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="theme-trigger"
+        aria-label={`Color theme: ${selected.label}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" && !open) {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}
+      >
+        <span aria-hidden="true" className="theme-picker-icon">◐</span>
+        <span className="theme-picker-label">{selected.label}</span>
+        <svg className="theme-picker-chevron" aria-hidden="true" viewBox="0 0 16 16" width="14" height="14">
+          <path d="m3.5 6 4.5 4 4.5-4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {open && (
+        <div className="theme-menu" role="menu" aria-label="Choose appearance" ref={menuRef}>
+          <span className="theme-menu-caption">APPEARANCE</span>
+          {options.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              role="menuitemradio"
+              aria-checked={value === option.value}
+              className={`theme-menu-option${value === option.value ? " is-selected" : ""}`}
+              onClick={() => chooseTheme(option.value)}
+            >
+              <span className="theme-menu-option-copy">
+                <strong>{option.label}</strong>
+                <small>{option.description}</small>
+              </span>
+              <span className="theme-menu-check" aria-hidden="true">{value === option.value ? "✓" : ""}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WelcomeScreen({ themePreference, onThemeChange, onStart }: {
+  themePreference: ThemePreference;
+  onThemeChange: (value: ThemePreference) => void;
+  onStart: () => void;
+}) {
+  return (
+    <main className="welcome-screen">
+      <div className="welcome-background-orb welcome-background-orb-one" aria-hidden="true" />
+      <div className="welcome-background-orb welcome-background-orb-two" aria-hidden="true" />
+      <header className="welcome-topbar">
+        <div className="welcome-brand">
+          <img src="/contexa-logo.png" alt="" />
+          <span>Contexa</span>
+        </div>
+        <ThemeModeSelect value={themePreference} onChange={onThemeChange} />
+      </header>
+      <section className="welcome-content" aria-labelledby="welcome-title">
+        <div className="welcome-mark-stage" aria-hidden="true">
+          <span className="welcome-orbit welcome-orbit-one" />
+          <span className="welcome-orbit welcome-orbit-two" />
+          <span className="welcome-orbit welcome-orbit-three" />
+          <img className="welcome-hero-logo" src="/contexa-logo.png" alt="" />
+          <span className="welcome-spark welcome-spark-one" />
+          <span className="welcome-spark welcome-spark-two" />
+        </div>
+        <p className="welcome-eyebrow"><span /> REAL-TIME MEETING CONTEXT COPILOT</p>
+        <h1 id="welcome-title">Never lose<br /><span>the thread.</span></h1>
+        <p className="welcome-description">Stay with the conversation. Recover what you missed, understand why decisions were made, and keep every important detail in context.</p>
+        <button className="welcome-start-button" type="button" onClick={onStart}>
+          <span>Start Contexa</span>
+          <span className="welcome-start-arrow" aria-hidden="true">→</span>
+          <span className="welcome-button-glow" aria-hidden="true" />
+        </button>
+        <p className="welcome-footnote">Your meetings, connected by context.</p>
+      </section>
+      <footer className="welcome-footer">
+        <span><span className="welcome-footer-dot" /> BUILT FOR THE WAY TEAMS THINK</span>
+        <span>Understand · Remember · Recover</span>
+      </footer>
+    </main>
+  );
+}
+
 function App() {
+  const [themePreference, setThemePreference] = useState<ThemePreference>(getInitialThemePreference);
+  const [showWelcome, setShowWelcome] = useState(true);
   const [activeTab, setActiveTab] = useState<TabId>("ask");
   const [connection, setConnection] = useState<ConnectionStatus>("disconnected");
   const [backendHealth, setBackendHealth] = useState<"checking" | "online" | "offline">("checking");
@@ -269,6 +462,24 @@ function App() {
     "Create or select an active meeting to connect.",
   );
   const [meetings, setMeetings] = useState<Meeting[]>([]);
+  const [meetingTotalCount, setMeetingTotalCount] = useState<number | null>(null);
+  const [loadingOlderMeetings, setLoadingOlderMeetings] = useState(false);
+  const [deletingMeetingId, setDeletingMeetingId] = useState<string | null>(null);
+  const meetingsRef = useRef<Meeting[]>([]);
+  const loadingOlderMeetingsRef = useRef(false);
+  const meetingHistoryNextOffsetRef = useRef(0);
+  // Up to the first 100 validated history rows are cached so an older local API
+  // that ignores offset can still serve the second 50-row page.
+  const meetingHistoryPrefetchRef = useRef<Meeting[]>([]);
+  const meetingHistoryPrefetchTotalRef = useRef<number | null>(null);
+  const meetingHistoryPrefetchAtRef = useRef(0);
+  const meetingMutationRevisionRef = useRef(0);
+  const meetingRefreshSequenceRef = useRef(0);
+  const countEndpointUnavailableRef = useRef(false);
+  const lastCountFallbackRevisionRef = useRef(-1);
+  const lastCountFallbackAtRef = useRef(0);
+  const [meetingTotalCountIsLowerBound, setMeetingTotalCountIsLowerBound] = useState(false);
+  const [meetingHistoryPaginationUnavailable, setMeetingHistoryPaginationUnavailable] = useState(false);
   const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(null);
   // Automatic capture may follow a newly detected meeting until the user explicitly
   // chooses a history item. After that, background polling must not steal selection.
@@ -276,7 +487,8 @@ function App() {
   const [meetingsLoading, setMeetingsLoading] = useState(true);
   const [newMeetingTitle, setNewMeetingTitle] = useState("");
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [focusTranscriptSegmentId, setFocusTranscriptSegmentId] = useState<string | null>(null);
+  const [transcriptFocus, setTranscriptFocus] = useState<{ segmentId: string; request: number } | null>(null);
+  const transcriptFocusRequestRef = useRef(0);
   const [creatingMeeting, setCreatingMeeting] = useState(false);
   const [sessionMessage, setSessionMessage] = useState("");
 
@@ -293,7 +505,7 @@ function App() {
   const [interimTranscript, setInterimTranscript] = useState<TranscriptSegment | null>(null);
   const [transcriptionConfigured, setTranscriptionConfigured] = useState<boolean | null>(null);
   const [transcriptionProvider, setTranscriptionProvider] = useState("deepgram");
-  const [transcriptionDiagnostics, setTranscriptionDiagnostics] = useState<TranscriptionDiagnostics | null>(null);
+  const [transcriptionDiagnosticsState, setTranscriptionDiagnosticsState] = useState<{ meetingId: string; diagnostics: TranscriptionDiagnostics } | null>(null);
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([]);
   const [memoryConfigured, setMemoryConfigured] = useState<boolean | null>(null);
   const [extractingMemory, setExtractingMemory] = useState(false);
@@ -301,8 +513,10 @@ function App() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatMeetingId, setChatMeetingId] = useState<string | null>(null);
   const [chatQuestion, setChatQuestion] = useState("");
-  const [chatScope, setChatScope] = useState<"meeting" | "broader">("meeting");
+  const [chatScope, setChatScope] = useState<"meeting" | "broader" | "research">("meeting");
   const [chatSending, setChatSending] = useState(false);
+  const [chatClearing, setChatClearing] = useState(false);
+  const [contextOverviewState, setContextOverviewState] = useState<{ meetingId: string; overview: ContextOverview } | null>(null);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const [desktopStatus, setDesktopStatus] = useState<DesktopStatus | null>(null);
   const [desktopBusy, setDesktopBusy] = useState(false);
@@ -327,17 +541,62 @@ function App() {
   const captureSourceAtStartRef = useRef<AudioSource>("tab");
   const audioContextRef = useRef<AudioContext | null>(null);
 
+  useEffect(() => {
+    const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+    const applyTheme = () => {
+      const resolvedTheme = themePreference === "system" ? (systemTheme.matches ? "dark" : "light") : themePreference;
+      document.documentElement.dataset.theme = resolvedTheme;
+      document.documentElement.style.colorScheme = resolvedTheme;
+      try { window.localStorage.setItem("contexa-theme-preference", themePreference); } catch { /* Storage may be unavailable in restricted web contexts. */ }
+    };
+    applyTheme();
+    if (themePreference !== "system") return;
+    systemTheme.addEventListener("change", applyTheme);
+    return () => systemTheme.removeEventListener("change", applyTheme);
+  }, [themePreference]);
+
+  const requestTranscriptFocus = (segmentId: string) => {
+    transcriptFocusRequestRef.current += 1;
+    setTranscriptFocus({ segmentId, request: transcriptFocusRequestRef.current });
+    setActiveTab("transcript");
+  };
+
   const selectedMeeting = meetings.find((meeting) => meeting.id === selectedMeetingId) ?? null;
+  const transcriptionDiagnostics = transcriptionDiagnosticsState?.meetingId === selectedMeetingId
+    ? transcriptionDiagnosticsState.diagnostics
+    : null;
+  const contextOverview = contextOverviewState?.meetingId === selectedMeetingId
+    ? contextOverviewState.overview
+    : null;
   const selectedMemoryItems = memoryItems.filter((item) => item.meeting_id === selectedMeetingId);
   const selectedMeetingStatus = selectedMeeting?.status ?? null;
   const effectiveConnection: ConnectionStatus =
     selectedMeetingStatus === "active" ? connection : "disconnected";
 
-  const visibleChatMessages = chatMeetingId === selectedMeetingId ? chatMessages : [];
+  const chatHistoryLoading = Boolean(selectedMeetingId && chatMeetingId !== selectedMeetingId);
+  const cachedOlderMeetingCount = Math.max(0, meetingHistoryPrefetchRef.current.length - meetings.length);
+  const hasMoreMeetingHistory = cachedOlderMeetingCount > 0 || (!meetingHistoryPaginationUnavailable && (
+    meetingTotalCountIsLowerBound
+    || (meetingTotalCount !== null
+      ? meetings.length < meetingTotalCount
+      : meetings.length >= MEETINGS_PAGE_SIZE)
+  ));
+  const olderMeetingCountLabel = cachedOlderMeetingCount > 0
+    ? `${Math.min(MEETINGS_PAGE_SIZE, cachedOlderMeetingCount)}`
+    : meetingTotalCountIsLowerBound
+      ? `${MEETINGS_PAGE_SIZE}`
+      : `${Math.max(0, Math.min(MEETINGS_PAGE_SIZE, (meetingTotalCount ?? meetings.length) - meetings.length))}`;
+  const visibleChatMessages = selectedMeetingId && chatMeetingId === selectedMeetingId ? chatMessages : [];
+  const latestCatchupAnswer = [...visibleChatMessages].reverse().find(
+    (message) => message.role === "assistant" && message.intent === "catch_up" && !message.error,
+  ) ?? null;
+  const latestLostAnswer = [...visibleChatMessages].reverse().find(
+    (message) => message.role === "assistant" && message.intent === "lost" && !message.error,
+  ) ?? null;
 
   useEffect(() => {
-    setTranscriptionDiagnostics(null);
-  }, [selectedMeetingId]);
+    meetingsRef.current = meetings;
+  }, [meetings]);
 
   useEffect(() => {
     if (activeTab === "ask" && chatMeetingId === selectedMeetingId) {
@@ -345,18 +604,211 @@ function App() {
     }
   }, [activeTab, chatMessages, chatMeetingId, selectedMeetingId, chatSending]);
   useEffect(() => {
+    if (!selectedMeetingId) return;
+    const meetingId = selectedMeetingId;
+    let cancelled = false;
+    fetch(`${API_BASE}/api/meetings/${encodeURIComponent(meetingId)}/chat/history`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await responseError(response));
+        return response.json() as Promise<{ messages: Array<Record<string, unknown>> }>;
+      })
+      .then((payload) => {
+        if (cancelled) return;
+        const mapped: ChatMessage[] = (payload.messages || []).map((row) => ({
+          id: String(row.id), role: row.role === "user" ? "user" : "assistant",
+          content: String(row.content || ""), scope: row.scope === "research" || row.scope === "broader" ? row.scope : "meeting",
+          intent: row.intent === "catch_up" || row.intent === "lost" ? row.intent : "question",
+          broaderContext: typeof row.broader_context === "string" ? row.broader_context : null,
+          researchSummary: typeof row.research_summary === "string" ? row.research_summary : null,
+          evidence: Array.isArray(row.evidence) ? row.evidence as ChatEvidence[] : [],
+          externalSources: Array.isArray(row.external_sources) ? row.external_sources as { title: string; url: string; snippet: string }[] : [],
+          retrievalMode: typeof row.retrieval_mode === "string" ? row.retrieval_mode : undefined,
+        }));
+        setChatMessages(mapped);
+        setChatMeetingId(meetingId);
+      })
+      .catch(() => {
+        if (!cancelled) { setChatMessages([]); setChatMeetingId(meetingId); }
+      })
+    return () => { cancelled = true; };
+  }, [selectedMeetingId]);
+
+  useEffect(() => {
+    if (!selectedMeetingId) return;
+    const meetingId = selectedMeetingId;
+    let cancelled = false;
+    fetch(`${API_BASE}/api/meetings/${encodeURIComponent(meetingId)}/context/overview`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await responseError(response));
+        return response.json() as Promise<ContextOverview>;
+      })
+      .then((payload) => {
+        if (!cancelled) setContextOverviewState({ meetingId, overview: payload });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setContextOverviewState((current) => current?.meetingId === meetingId ? null : current);
+        }
+      });
+    return () => { cancelled = true; };
+  }, [selectedMeetingId, memoryItems.length, transcriptSegments.length]);
+  useEffect(() => {
     let cancelled = false;
     let firstLoad = true;
 
     async function loadMeetings() {
       const isFirstLoad = firstLoad;
+      const mutationRevision = meetingMutationRevisionRef.current;
+      const refreshSequence = ++meetingRefreshSequenceRef.current;
       try {
-        const response = await fetch(`${API_BASE}/api/meetings`);
+        const [response, countResponse] = await Promise.all([
+          fetch(`${API_BASE}/api/meetings?limit=${MEETINGS_PAGE_SIZE}&offset=0`, { cache: "no-store" }),
+          fetch(`${API_BASE}/api/meetings/count`, { cache: "no-store" }),
+        ]);
         if (!response.ok) throw new Error(await responseError(response));
         const result = (await response.json()) as Meeting[];
-        if (cancelled) return;
+        let refreshedTotalCount: number | null = null;
+        let refreshedCountIsLowerBound = false;
+        let refreshedPaginationUnavailable: boolean | null = null;
 
-        setMeetings(result);
+        if (countResponse.ok) {
+          try {
+            const countPayload = await countResponse.json() as { total?: number };
+            if (typeof countPayload.total === "number" && Number.isFinite(countPayload.total)) {
+              refreshedTotalCount = Math.max(0, countPayload.total);
+              countEndpointUnavailableRef.current = false;
+              refreshedPaginationUnavailable = false;
+            }
+          } catch {
+            countEndpointUnavailableRef.current = true;
+          }
+        } else {
+          countEndpointUnavailableRef.current = true;
+        }
+
+        // Prefetch up to 101 rows when older history exists. The 101st row is
+        // a sentinel: it distinguishes exactly 100 meetings from 100+ when an
+        // older API has no count endpoint. The first 101 rows also provide a
+        // compatibility cache when a server ignores `offset`.
+        const countFallbackDue = lastCountFallbackRevisionRef.current !== mutationRevision
+          || Date.now() - lastCountFallbackAtRef.current >= 30_000;
+        const existingPrefetch = meetingHistoryPrefetchRef.current;
+        const prefetchIsStale = existingPrefetch.length === 0
+          || existingPrefetch[0]?.id !== result[0]?.id
+          || (refreshedTotalCount !== null && meetingHistoryPrefetchTotalRef.current !== refreshedTotalCount)
+          || Date.now() - meetingHistoryPrefetchAtRef.current >= 60_000;
+        const shouldPrefetch = (refreshedTotalCount === null && countFallbackDue)
+          || ((refreshedTotalCount === null || refreshedTotalCount > MEETINGS_PAGE_SIZE) && prefetchIsStale);
+
+        if (shouldPrefetch) {
+          try {
+            const prefetchResponse = await fetch(`${API_BASE}/api/meetings?limit=${MEETINGS_PREFETCH_LIMIT}&offset=0`, { cache: "no-store" });
+            if (prefetchResponse.ok) {
+              const payload = await prefetchResponse.json() as unknown;
+              const prefetched = Array.isArray(payload) ? payload as Meeting[] : [];
+              const prefixMatches = result.length <= prefetched.length
+                && result.every((meeting, index) => meeting.id === prefetched[index]?.id);
+
+              if (prefixMatches) {
+                const cacheRows = prefetched.slice(
+                  0,
+                  refreshedTotalCount === null
+                    ? MEETINGS_PREFETCH_LIMIT
+                    : Math.min(refreshedTotalCount, MEETINGS_PREFETCH_LIMIT),
+                );
+                meetingHistoryPrefetchRef.current = cacheRows;
+                meetingHistoryPrefetchTotalRef.current = refreshedTotalCount ?? cacheRows.length;
+                meetingHistoryPrefetchAtRef.current = Date.now();
+
+                if (refreshedTotalCount === null) {
+                  refreshedTotalCount = cacheRows.length;
+                  refreshedCountIsLowerBound = cacheRows.length === MEETINGS_PREFETCH_LIMIT;
+                }
+
+                const knownTotal = refreshedTotalCount;
+                const mayHaveMore = countEndpointUnavailableRef.current
+                  ? cacheRows.length === MEETINGS_PREFETCH_LIMIT
+                  : knownTotal !== null && knownTotal > cacheRows.length;
+                if (mayHaveMore && cacheRows.length > 0) {
+                  const probeResponse = await fetch(
+                    `${API_BASE}/api/meetings?limit=1&offset=${cacheRows.length}`,
+                    { cache: "no-store" },
+                  );
+                  if (probeResponse.ok) {
+                    const probePayload = await probeResponse.json() as unknown;
+                    const probe = Array.isArray(probePayload) ? probePayload as Meeting[] : [];
+                    const cachedIds = new Set(cacheRows.map((meeting) => meeting.id));
+                    const hasNewId = probe.some(
+                      (meeting) => typeof meeting?.id === "string" && !cachedIds.has(meeting.id),
+                    );
+                    if (probe.length === 0) {
+                      // The prefetch boundary is the actual end of history.
+                      refreshedTotalCount = cacheRows.length;
+                      refreshedCountIsLowerBound = false;
+                      refreshedPaginationUnavailable = false;
+                    } else if (hasNewId) {
+                      // Offset is honoured. The exact count, when available, remains authoritative.
+                      if (countEndpointUnavailableRef.current) refreshedCountIsLowerBound = true;
+                      refreshedPaginationUnavailable = false;
+                    } else {
+                      // Offset is ignored. Keep the validated cache available to
+                      // the user; records beyond it are not exposed by this API.
+                      if (countEndpointUnavailableRef.current) refreshedCountIsLowerBound = true;
+                      refreshedPaginationUnavailable = true;
+                    }
+                  } else if (countEndpointUnavailableRef.current) {
+                    refreshedCountIsLowerBound = true;
+                  }
+                } else if (knownTotal !== null) {
+                  refreshedTotalCount = Math.min(knownTotal, cacheRows.length);
+                  refreshedCountIsLowerBound = false;
+                  refreshedPaginationUnavailable = false;
+                }
+              } else if (refreshedTotalCount === null) {
+                // A changing first page can make an unverified cache unsafe.
+                refreshedTotalCount = result.length;
+                refreshedCountIsLowerBound = result.length >= MEETINGS_PAGE_SIZE;
+              }
+            } else if (refreshedTotalCount === null) {
+              refreshedTotalCount = result.length;
+              refreshedCountIsLowerBound = result.length >= MEETINGS_PAGE_SIZE;
+            }
+            lastCountFallbackRevisionRef.current = mutationRevision;
+            lastCountFallbackAtRef.current = Date.now();
+          } catch {
+            if (refreshedTotalCount === null) {
+              refreshedTotalCount = result.length;
+              refreshedCountIsLowerBound = result.length >= MEETINGS_PAGE_SIZE;
+            }
+            lastCountFallbackRevisionRef.current = mutationRevision;
+            lastCountFallbackAtRef.current = Date.now();
+          }
+        }
+
+        if (cancelled
+          || mutationRevision !== meetingMutationRevisionRef.current
+          || refreshSequence !== meetingRefreshSequenceRef.current) return;
+
+        if (refreshedTotalCount !== null) {
+          setMeetingTotalCount(refreshedTotalCount);
+          setMeetingTotalCountIsLowerBound(refreshedCountIsLowerBound);
+        }
+        if (refreshedPaginationUnavailable !== null) {
+          setMeetingHistoryPaginationUnavailable(refreshedPaginationUnavailable);
+        }
+        // Refresh the newest page while retaining older pages already loaded.
+        // Keep the server offset aligned with the contiguous, deduplicated list.
+        const currentMeetings = meetingsRef.current;
+        const refreshedIds = new Set(result.map((meeting) => meeting.id));
+        const previouslyLoadedOlder = currentMeetings.length > MEETINGS_PAGE_SIZE
+          ? currentMeetings.slice(MEETINGS_PAGE_SIZE).filter((meeting) => !refreshedIds.has(meeting.id))
+          : [];
+        const mergedMeetings = [...result, ...previouslyLoadedOlder];
+        meetingsRef.current = mergedMeetings;
+        setMeetings(mergedMeetings);
+        if (!loadingOlderMeetingsRef.current) {
+          meetingHistoryNextOffsetRef.current = mergedMeetings.length;
+        }
         // The Windows desktop app creates sessions automatically when a supported
         // meeting window appears. Prefer its active session so the workspace follows
         // the user's meeting without requiring a manual meeting-selection click.
@@ -365,7 +817,10 @@ function App() {
         );
         const preferred = autoMeeting ?? result.find((meeting) => meeting.status === "active") ?? result[0];
         setSelectedMeetingId((current) => {
-          const currentStillExists = Boolean(current && result.some((meeting) => meeting.id === current));
+          const currentStillExists = Boolean(current && (
+            result.some((meeting) => meeting.id === current)
+            || meetingsRef.current.some((meeting) => meeting.id === current)
+          ));
           if (userPinnedMeetingSelectionRef.current && currentStillExists) return current;
           if (autoMeeting) return autoMeeting.id;
           if (currentStillExists) return current;
@@ -418,7 +873,9 @@ function App() {
         || !message.segment
       ) return;
 
-      if (message.diagnostics) setTranscriptionDiagnostics(message.diagnostics);
+      if (message.diagnostics) {
+        setTranscriptionDiagnosticsState({ meetingId: selectedMeetingId, diagnostics: message.diagnostics });
+      }
       const segment = message.segment;
       if (message.is_final || segment.is_final) {
         setTranscriptSegments((current) => {
@@ -588,17 +1045,16 @@ function App() {
   }, [selectedMeetingId, selectedMeetingStatus]);
 
   useEffect(() => {
-    if (activeTab !== "transcript" || !focusTranscriptSegmentId) return;
-    const target = document.getElementById(`transcript-segment-${focusTranscriptSegmentId}`);
+    if (activeTab !== "transcript" || !transcriptFocus) return;
+    const target = document.getElementById(`transcript-segment-${transcriptFocus.segmentId}`);
     if (!target) return;
     target.scrollIntoView({ behavior: "smooth", block: "center" });
-    target.classList.add("transcript-segment-focused");
+    const request = transcriptFocus.request;
     const timeout = window.setTimeout(() => {
-      target.classList.remove("transcript-segment-focused");
-      setFocusTranscriptSegmentId(null);
+      setTranscriptFocus((current) => current?.request === request ? null : current);
     }, 1800);
     return () => window.clearTimeout(timeout);
-  }, [activeTab, focusTranscriptSegmentId, transcriptSegments]);
+  }, [activeTab, transcriptFocus]);
 
   useEffect(() => {
     let cancelled = false;
@@ -676,7 +1132,9 @@ function App() {
           break;
         case "transcript.segment": {
           firstTranscriptReceivedRef.current = true;
-          if (message.diagnostics) setTranscriptionDiagnostics(message.diagnostics);
+          if (message.diagnostics) {
+            setTranscriptionDiagnosticsState({ meetingId: selectedMeetingId, diagnostics: message.diagnostics });
+          }
           if (firstTranscriptTimeoutRef.current !== null) {
             window.clearTimeout(firstTranscriptTimeoutRef.current);
             firstTranscriptTimeoutRef.current = null;
@@ -796,8 +1254,151 @@ function App() {
     return true;
   }
 
+  async function loadOlderMeetings() {
+    if (loadingOlderMeetingsRef.current || !hasMoreMeetingHistory) return;
+
+    const offset = Math.max(meetingHistoryNextOffsetRef.current, meetingsRef.current.length);
+    const total = meetingTotalCount;
+    if (!meetingTotalCountIsLowerBound && total !== null && offset >= total) return;
+
+    const mutationRevision = meetingMutationRevisionRef.current;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 15_000);
+    loadingOlderMeetingsRef.current = true;
+    setLoadingOlderMeetings(true);
+    setSessionMessage("");
+
+    try {
+      const cachedRows = meetingHistoryPrefetchRef.current;
+      let page: Meeting[];
+      if (offset < cachedRows.length) {
+        // Use the validated prefetch first. It allows the next 50 rows to load
+        // even when a stale local API returns page one for every offset.
+        page = cachedRows.slice(offset, offset + MEETINGS_PAGE_SIZE);
+      } else {
+        const response = await fetch(
+          `${API_BASE}/api/meetings?limit=${MEETINGS_PAGE_SIZE}&offset=${offset}`,
+          { cache: "no-store", signal: controller.signal },
+        );
+        if (!response.ok) throw new Error(await responseError(response));
+
+        const payload: unknown = await response.json();
+        if (!Array.isArray(payload)) {
+          throw new Error("The meeting-history API returned an unexpected response. Restart the Contexa backend and try again.");
+        }
+        page = payload as Meeting[];
+      }
+      if (mutationRevision !== meetingMutationRevisionRef.current) return;
+
+      const currentMeetings = meetingsRef.current;
+      const existingIds = new Set(currentMeetings.map((meeting) => meeting.id));
+      const additions = page.filter((meeting) => meeting && typeof meeting.id === "string" && !existingIds.has(meeting.id));
+
+      // If offset is ignored by an older, still-running API process, the server
+      // repeats page one. Do not silently append nothing or leave a disabled button.
+      if (page.length > 0 && additions.length === 0) {
+        setMeetingHistoryPaginationUnavailable(true);
+        throw new Error(
+          "The meeting-history API returned records that are already loaded. No additional page was added, and the existing meeting history was left unchanged.",
+        );
+      }
+
+      const nextOffset = offset + page.length;
+      meetingHistoryNextOffsetRef.current = nextOffset;
+
+      if (page.length < MEETINGS_PAGE_SIZE) {
+        // A short or empty page is authoritative proof that the history ends here.
+        setMeetingTotalCount(nextOffset);
+        setMeetingTotalCountIsLowerBound(false);
+        setMeetingHistoryPaginationUnavailable(false);
+      } else if (meetingTotalCountIsLowerBound || meetingTotalCount === null) {
+        // Never turn an already verified exact total (e.g. exactly 100 meetings)
+        // back into a lower bound merely because the count endpoint is unavailable.
+        setMeetingTotalCount(nextOffset);
+        setMeetingTotalCountIsLowerBound(true);
+      }
+
+      const mergedMeetings = [...currentMeetings, ...additions];
+      meetingsRef.current = mergedMeetings;
+      setMeetings(mergedMeetings);
+
+      if (page.length === 0) {
+        setMeetingTotalCount(offset);
+        setMeetingTotalCountIsLowerBound(false);
+        setMeetingHistoryPaginationUnavailable(false);
+      } else {
+        setMeetingHistoryPaginationUnavailable(false);
+      }
+    } catch (error) {
+      const detail = controller.signal.aborted
+        ? "Loading older meetings timed out after 15 seconds. Check that the Contexa backend is responding, then retry."
+        : error instanceof Error ? error.message : "Could not load older meetings.";
+      setSessionMessage(`Could not load older meetings: ${detail}`);
+    } finally {
+      window.clearTimeout(timeoutId);
+      loadingOlderMeetingsRef.current = false;
+      setLoadingOlderMeetings(false);
+    }
+  }
+
+  async function deleteMeeting(meeting: Meeting) {
+    const confirmation = [
+      `Permanently delete “${meeting.title}”?`,
+      "This removes the meeting, transcript, structured memories and Ask Contexa chat history.",
+      meeting.status === "active" ? "If this meeting is still being captured, stop capture before deleting it." : "",
+      "This action cannot be undone.",
+    ].filter(Boolean).join("\n\n");
+    if (deletingMeetingId || !window.confirm(confirmation)) return;
+
+    setDeletingMeetingId(meeting.id);
+    setSessionMessage("");
+    try {
+      const response = await fetch(`${API_BASE}/api/meetings/${encodeURIComponent(meeting.id)}`, { method: "DELETE" });
+      if (!response.ok) throw new Error(await responseError(response));
+
+      meetingMutationRevisionRef.current += 1;
+      meetingRefreshSequenceRef.current += 1;
+      meetingHistoryPrefetchRef.current = [];
+      meetingHistoryPrefetchTotalRef.current = null;
+      const remaining = meetingsRef.current.filter((item) => item.id !== meeting.id);
+      meetingsRef.current = remaining;
+      meetingHistoryNextOffsetRef.current = remaining.length;
+      setMeetings(remaining);
+      setMeetingTotalCount((count) => count === null ? null : Math.max(0, count - 1));
+      setMeetingHistoryPaginationUnavailable(false);
+
+      if (selectedMeetingId === meeting.id) {
+        const replacement = remaining[0] ?? null;
+        userPinnedMeetingSelectionRef.current = true;
+        setSelectedMeetingId(replacement?.id ?? null);
+        setTranscriptSegments([]);
+        setInterimTranscript(null);
+        setMemoryItems([]);
+        setContextOverviewState((current) => current?.meetingId === meeting.id ? null : current);
+        setChatMessages([]);
+        setChatMeetingId(null);
+        setActiveTab("ask");
+        setShowCreateForm(!replacement);
+        setConnection(replacement?.status === "active" ? "connecting" : "disconnected");
+        setConnectionMessage(replacement?.status === "active" ? "Connecting to the selected meeting…" : "Select an active meeting to connect.");
+      }
+      setSessionMessage(`Deleted meeting “${meeting.title}”. Its saved transcript and related data were removed.`);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Could not delete the meeting.";
+      setSessionMessage(`Could not delete “${meeting.title}”: ${detail}`);
+    } finally {
+      setDeletingMeetingId(null);
+    }
+  }
+
+  function runContextRecovery(intent: "catch_up" | "lost") {
+    const prompt = intent === "catch_up" ? CATCH_UP_PROMPT : LOST_CONTEXT_PROMPT;
+    void sendMeetingQuestion(prompt, intent, "meeting");
+  }
+
   function selectMeeting(nextId: string | null) {
     userPinnedMeetingSelectionRef.current = true;
+    setTranscriptFocus(null);
     const nextMeeting = meetings.find((meeting) => meeting.id === nextId) ?? null;
     setShowCreateForm(false);
     setSessionMessage("");
@@ -830,8 +1431,17 @@ function App() {
       if (!response.ok) throw new Error(await responseError(response));
 
       const created = (await response.json()) as Meeting;
+      meetingMutationRevisionRef.current += 1;
+      meetingRefreshSequenceRef.current += 1;
+      meetingHistoryPrefetchRef.current = [];
+      meetingHistoryPrefetchTotalRef.current = null;
       userPinnedMeetingSelectionRef.current = true;
-      setMeetings((current) => [created, ...current]);
+      const updatedMeetings = [created, ...meetingsRef.current.filter((meeting) => meeting.id !== created.id)];
+      meetingsRef.current = updatedMeetings;
+      meetingHistoryNextOffsetRef.current = updatedMeetings.length;
+      setMeetings(updatedMeetings);
+      setMeetingTotalCount((count) => count === null ? null : count + 1);
+      setMeetingHistoryPaginationUnavailable(false);
       setSelectedMeetingId(created.id);
       setConnection("connecting");
       setConnectionMessage("Connecting to the new meeting session...");
@@ -1292,62 +1902,83 @@ function App() {
     }
   }
 
-  async function submitMeetingQuestion(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const question = chatQuestion.trim();
-    if (!selectedMeetingId || !question || chatSending) return;
+  async function sendMeetingQuestion(
+    questionValue: string,
+    intent: "question" | "catch_up" | "lost" = "question",
+    scopeOverride?: "meeting" | "broader" | "research",
+  ) {
+    const question = questionValue.trim();
+    const meetingId = selectedMeetingId;
+    const requestScope = scopeOverride ?? chatScope;
+    if (!meetingId || !question || chatSending) return;
 
     const userMessage: ChatMessage = {
-      id: `user-${Date.now()}`, role: "user", content: question, scope: chatScope,
+      id: `pending-user-${Date.now()}`, role: "user", content: question, scope: requestScope, intent,
     };
-    const previousMessages = chatMeetingId === selectedMeetingId ? chatMessages : [];
-    setChatMeetingId(selectedMeetingId);
+    const previousMessages = chatMeetingId === meetingId ? chatMessages : [];
+    setChatMeetingId(meetingId);
     setChatMessages([...previousMessages, userMessage]);
     setChatQuestion("");
     setChatSending(true);
     try {
-      const response = await fetch(`${API_BASE}/api/meetings/${encodeURIComponent(selectedMeetingId)}/ask`, {
+      const response = await fetch(`${API_BASE}/api/meetings/${encodeURIComponent(meetingId)}/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          question,
-          scope: chatScope,
-          history: previousMessages.slice(-6).map((message) => ({ role: message.role, content: message.content })),
-        }),
+        body: JSON.stringify({ question, scope: requestScope, intent }),
       });
       if (!response.ok) throw new Error(await responseError(response));
       const result = await response.json() as {
-        meeting_answer: string;
-        broader_context: string | null;
-        evidence: ChatEvidence[];
-        scope: "meeting" | "broader";
+        meeting_answer: string; broader_context: string | null; research_summary: string | null;
+        evidence: ChatEvidence[]; external_sources: { title: string; url: string; snippet: string }[];
+        scope: "meeting" | "broader" | "research"; retrieval_mode: string;
+        user_message_id: string; assistant_message_id: string;
       };
-      setChatMessages((messages) => [...messages, {
-        id: `assistant-${Date.now()}`,
-        role: "assistant",
-        content: result.meeting_answer,
-        broaderContext: result.broader_context,
-        evidence: result.evidence,
-        scope: result.scope,
-      }]);
+      setChatMessages((messages) => [
+        ...messages.map((message) => message.id === userMessage.id ? { ...message, id: result.user_message_id } : message),
+        {
+          id: result.assistant_message_id, role: "assistant", content: result.meeting_answer,
+          broaderContext: result.broader_context, researchSummary: result.research_summary,
+          evidence: result.evidence, externalSources: result.external_sources,
+          scope: result.scope, intent, retrievalMode: result.retrieval_mode,
+        },
+      ]);
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Unknown error.";
       setChatMessages((messages) => [...messages, {
-        id: `assistant-error-${Date.now()}`,
-        role: "assistant",
-        content: `I couldn't answer that yet. ${detail}`,
-        scope: chatScope,
-        error: true,
+        id: `assistant-error-${Date.now()}`, role: "assistant",
+        content: `I couldn't answer that yet. ${detail}`, scope: requestScope, intent, error: true,
       }]);
     } finally {
       setChatSending(false);
     }
   }
 
+  async function submitMeetingQuestion(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await sendMeetingQuestion(chatQuestion, "question");
+  }
+
+  async function clearMeetingChatHistory() {
+    if (!selectedMeetingId || chatClearing || !window.confirm("Clear the saved Ask Contexa conversation for this meeting? Transcript and meeting memory will remain.")) return;
+    setChatClearing(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/meetings/${encodeURIComponent(selectedMeetingId)}/chat/history`, { method: "DELETE" });
+      if (!response.ok) throw new Error(await responseError(response));
+      setChatMessages([]);
+      setChatMeetingId(selectedMeetingId);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Unknown error.";
+      setSessionMessage(`Could not clear chat history: ${detail}`);
+    } finally {
+      setChatClearing(false);
+    }
+  }
+
+
   function openChatEvidence(evidence: ChatEvidence) {
     const target = transcriptSegments.find((segment) => segment.id === evidence.segment_id);
-    if (target) setFocusTranscriptSegmentId(target.id);
-    setActiveTab("transcript");
+    if (target) requestTranscriptFocus(target.id);
+    else setActiveTab("transcript");
   }
 
   async function extractSavedMemory() {
@@ -1419,8 +2050,8 @@ function App() {
         : closest;
     }, null);
     const target = sourceSegment ?? fallbackSegment;
-    if (target) setFocusTranscriptSegmentId(target.id);
-    setActiveTab("transcript");
+    if (target) requestTranscriptFocus(target.id);
+    else setActiveTab("transcript");
   }
 
   async function toggleDesktopAutoCapture() {
@@ -1480,12 +2111,16 @@ function App() {
     : `${Math.floor(seconds / 60)}m`;
   const transcriptDuration = transcriptSegments.length ? formatDuration(meetingDurationSeconds) : "—";
 
+  if (showWelcome) {
+    return <WelcomeScreen themePreference={themePreference} onThemeChange={setThemePreference} onStart={() => setShowWelcome(false)} />;
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <a className="brand" href="#home" aria-label="Contexa home">
-          <span className="brand-mark"><span>C</span></span>
-          <span className="brand-wordmark">contexa</span>
+          <img className="brand-logo" src="/contexa-logo.png" alt="" />
+          <span className="brand-wordmark">Contexa</span>
         </a>
 
         <div className="sidebar-label">WORKSPACE</div>
@@ -1497,7 +2132,16 @@ function App() {
 
         <div className="sidebar-section-label sidebar-history-heading">
           <span>MEETING HISTORY</span>
-          <span className="nav-count">{meetings.length}</span>
+          <span
+            className="nav-count"
+            title={meetingTotalCountIsLowerBound
+              ? `At least ${(meetingTotalCount ?? meetings.length).toLocaleString()} meetings`
+              : `${(meetingTotalCount ?? meetings.length).toLocaleString()} meetings total`}
+          >
+            {meetingTotalCountIsLowerBound
+              ? `${(meetingTotalCount ?? meetings.length).toLocaleString()}+`
+              : (meetingTotalCount ?? (meetings.length >= MEETINGS_PAGE_SIZE ? `${MEETINGS_PAGE_SIZE}+` : meetings.length)).toLocaleString()}
+          </span>
         </div>
         <button
           className="sidebar-new-meeting"
@@ -1511,30 +2155,69 @@ function App() {
         >
           <span aria-hidden="true">＋</span> New meeting
         </button>
-        <div className="sidebar-meetings-list" aria-label="Meeting history">
-          {meetingsLoading && meetings.length === 0 && (
-            <p className="sidebar-empty-history">Loading meetings…</p>
-          )}
-          {!meetingsLoading && meetings.length === 0 && (
-            <p className="sidebar-empty-history">No meetings yet</p>
-          )}
-          {meetings.map((meeting) => (
+        <div className="sidebar-history-region">
+          <div className="sidebar-meetings-list" aria-label="Meeting history">
+            {meetingsLoading && meetings.length === 0 && (
+              <p className="sidebar-empty-history">Loading meetings…</p>
+            )}
+            {!meetingsLoading && meetings.length === 0 && (
+              <p className="sidebar-empty-history">No meetings yet</p>
+            )}
+            {meetings.map((meeting) => (
+              <div className="sidebar-meeting-row" key={meeting.id}>
+                <button
+                  type="button"
+                  className={`sidebar-meeting-item ${selectedMeetingId === meeting.id ? "selected" : ""}`}
+                  onClick={() => selectMeeting(meeting.id)}
+                  title={meeting.title}
+                  aria-current={selectedMeetingId === meeting.id ? "true" : undefined}
+                >
+                  <span className={`sidebar-meeting-state ${meeting.status === "active" ? "is-active" : ""}`} />
+                  <span className="sidebar-meeting-text">
+                    <span className="sidebar-meeting-title">{meeting.title}</span>
+                    <span className="sidebar-meeting-meta">
+                      {meeting.status === "active" ? "In progress" : formatMeetingDate(meeting.created_at)}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="sidebar-meeting-delete"
+                  title={`Delete ${meeting.title}`}
+                  aria-label={`Delete meeting ${meeting.title}`}
+                  disabled={deletingMeetingId !== null}
+                  onClick={() => void deleteMeeting(meeting)}
+                >
+                  {deletingMeetingId === meeting.id ? <span className="delete-spinner" aria-hidden="true">…</span> : (
+                    <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                      <path d="M4.5 6h11M8 6V4.5h4V6m-6.5 0 .7 10h7.6l.7-10M8.5 8.5v5M11.5 8.5v5" />
+                    </svg>
+                  )}
+                </button>
+              </div>
+            ))}
+          </div>
+          {meetings.length > 0 && (
             <button
-              key={meeting.id}
+              className={`sidebar-load-older${loadingOlderMeetings ? " is-loading" : ""}${!hasMoreMeetingHistory ? " is-complete" : ""}`}
               type="button"
-              className={`sidebar-meeting-item ${selectedMeetingId === meeting.id ? "selected" : ""}`}
-              onClick={() => selectMeeting(meeting.id)}
-              title={meeting.title}
+              disabled={loadingOlderMeetings || !hasMoreMeetingHistory}
+              onClick={() => void loadOlderMeetings()}
+              title={!hasMoreMeetingHistory && meetingHistoryPaginationUnavailable
+                ? "The running backend cannot fetch history beyond the older rows it has already provided."
+                : !hasMoreMeetingHistory ? "All available meetings have been loaded." : undefined}
+              aria-busy={loadingOlderMeetings}
+              aria-live="polite"
             >
-              <span className={`sidebar-meeting-state ${meeting.status === "active" ? "is-active" : ""}`} />
-              <span className="sidebar-meeting-text">
-                <span className="sidebar-meeting-title">{meeting.title}</span>
-                <span className="sidebar-meeting-meta">
-                  {meeting.status === "active" ? "In progress" : formatMeetingDate(meeting.created_at)}
-                </span>
-              </span>
+              {loadingOlderMeetings
+                ? "Loading older meetings…"
+                : hasMoreMeetingHistory
+                  ? `Load ${olderMeetingCountLabel} older meetings`
+                  : meetingHistoryPaginationUnavailable
+                    ? "Older history unavailable"
+                    : "All meetings loaded"}
             </button>
-          ))}
+          )}
         </div>
 
         {isDesktopApp && (
@@ -1617,6 +2300,7 @@ function App() {
       <main className="main-area" id="home">
         <header className="topbar">
           <div className="topbar-right">
+            <ThemeModeSelect value={themePreference} onChange={setThemePreference} />
             <span className={`connection-pill ${backendHealth === "online" ? "online" : backendHealth === "checking" ? "connecting" : "disconnected"}`}>
               <span className="status-dot" />
               {backendHealth === "online" ? "Online" : backendHealth === "checking" ? "Checking…" : "Offline"}
@@ -1730,6 +2414,7 @@ function App() {
                 <div className="overview-cards-grid">
                   <OverviewListCard
                     title="Decisions"
+                    tone="decision"
                     count={confirmedDecisionItems.length}
                     items={confirmedDecisionItems}
                     emptyText="No decisions recorded"
@@ -1738,6 +2423,7 @@ function App() {
                   />
                   <OverviewListCard
                     title="Action items"
+                    tone="action"
                     count={actionItems.length}
                     items={actionItems}
                     emptyText="No action items recorded"
@@ -1824,8 +2510,8 @@ function App() {
             <section className={`copilot-content panel-${activeTab}`} id="copilot-content" role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
               {activeTab === "ask" && <div className="tab-content chat-tab-content">
                 <div className="content-heading chat-heading">
-                  <div><h3>Ask Contexa</h3></div>
-                  <span className="preview-tag ready-tag">Q&amp;A</span>
+                  <div><h3>Ask Contexa</h3><p>{chatHistoryLoading ? "Restoring saved conversation…" : "Meeting-grounded answers with clickable evidence."}</p></div>
+                  <button className="text-action" type="button" onClick={() => void clearMeetingChatHistory()} disabled={!visibleChatMessages.length || chatClearing}>{chatClearing ? "Clearing…" : "Clear chat"}</button>
                 </div>
                 {!selectedMeetingId && <div className="transcript-empty"><span className="empty-symbol">✦</span><strong>Select a meeting to ask questions</strong><p>Choose a saved meeting or create one from the sidebar.</p></div>}
                 {selectedMeetingId && visibleChatMessages.length === 0 && <div className="chat-welcome">
@@ -1833,8 +2519,9 @@ function App() {
                   <h4>Your meeting, answerable</h4>
                   <p>Ask what was decided, what someone said, or what an unfamiliar term means.</p>
                   <div className="chat-suggestions">
-                    <button type="button" onClick={() => setChatQuestion("Summarize the most important points from this meeting.")}>Summarize this meeting</button>
-                    <button type="button" onClick={() => setChatQuestion("What decisions and action items were explicitly recorded?")}>Decisions &amp; action items</button>
+                    <button type="button" onClick={() => runContextRecovery("catch_up")}>Catch me up · recent timeline</button>
+                    <button type="button" onClick={() => runContextRecovery("lost")}>I’m lost · explain current discussion</button>
+                    <button type="button" onClick={() => void sendMeetingQuestion("What decisions and action items were explicitly recorded?")}>Decisions &amp; action items</button>
                     <button type="button" onClick={() => { setChatScope("broader"); setChatQuestion("Explain the main technical concept discussed and give related background."); }}>Explain a related concept</button>
                   </div>
                 </div>}
@@ -1843,6 +2530,9 @@ function App() {
                     <div className="chat-message-label">{message.role === "user" ? "You" : "Contexa"}</div>
                     <p>{message.content}</p>
                     {message.broaderContext && <div className="chat-broader-context"><div className="chat-context-label">Broader context <span>General model knowledge · not live web search</span></div><p>{message.broaderContext}</p></div>}
+                    {message.researchSummary && <div className="chat-broader-context"><div className="chat-context-label">External research <span>Opt-in search results · separate from meeting record</span></div><p>{message.researchSummary}</p></div>}
+                    {message.externalSources && message.externalSources.length > 0 && <div className="chat-evidence"><span>External sources</span>{message.externalSources.map((source) => <a className="chat-external-source" href={source.url} target="_blank" rel="noreferrer" key={`${message.id}-${source.url}`}><strong>{source.title}</strong><small>{source.snippet}</small></a>)}</div>}
+                    {message.retrievalMode && message.role === "assistant" && <div className="chat-retrieval-mode">Context retrieval: {message.retrievalMode.startsWith("semantic_hybrid") ? "local semantic + keyword + time" : "keyword + time"}</div>}
                     {message.evidence && message.evidence.length > 0 && <div className="chat-evidence"><span>Meeting sources</span>{message.evidence.map((evidence, index) => <button type="button" key={`${message.id}-${evidence.segment_id}-${index}`} onClick={() => openChatEvidence(evidence)}><span>{formatTranscriptTime(evidence.start_seconds)}</span><q>{evidence.quote}</q><span aria-hidden="true">↗</span></button>)}</div>}
                     {message.role === "assistant" && !message.error && message.scope === "meeting" && (!message.evidence || message.evidence.length === 0) && <div className="chat-no-evidence">No matching transcript quote was found for this answer.</div>}
                   </article>)}
@@ -1853,12 +2543,13 @@ function App() {
                   <div className="chat-scope-row" role="group" aria-label="Answer scope">
                     <button type="button" className={chatScope === "meeting" ? "active" : ""} onClick={() => setChatScope("meeting")}>Meeting only</button>
                     <button type="button" className={chatScope === "broader" ? "active" : ""} onClick={() => setChatScope("broader")}>Meeting + general context</button>
+                    <button type="button" className={chatScope === "research" ? "active" : ""} onClick={() => setChatScope("research")}>External research (free-tier Tavily)</button>
                   </div>
                   <div className="chat-input-row">
                     <textarea value={chatQuestion} onChange={(event) => setChatQuestion(event.target.value)} placeholder={selectedMeetingId ? "Ask a question about this meeting…" : "Select a meeting first"} rows={2} maxLength={1200} disabled={!selectedMeetingId || chatSending} aria-label="Question for Contexa" onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
                     <button type="submit" disabled={!selectedMeetingId || !chatQuestion.trim() || chatSending} aria-label="Send question">{chatSending ? "…" : "↑"}</button>
                   </div>
-                  <div className="chat-composer-footer"><span>{chatScope === "meeting" ? "Answers use this meeting's transcript and memory." : "General knowledge is labelled separately; no live web search."}</span><span>Enter to send · Shift+Enter for a new line</span></div>
+                  <div className="chat-composer-footer"><span>{chatScope === "meeting" ? "Meeting transcript + memory only." : chatScope === "broader" ? "Meeting answer + separately labelled general knowledge." : "Tavily free Researcher plan (900-credit Contexa cap) or self-hosted SearXNG. No paid fallback."}</span><span>Enter to send · Shift+Enter for a new line</span></div>
                 </form>
               </div>}
 
@@ -1871,17 +2562,41 @@ function App() {
                 </details>}
                 {transcriptSegments.length === 0 && !interimTranscript && <div className="transcript-empty"><span className="empty-symbol">≋</span><strong>No transcript yet</strong><p>Transcript segments will appear here when capture starts.</p></div>}
                 {interimTranscript && <div className="interim-transcript"><span className="transcript-live-dot" /><div><div className="transcript-speaker">{interimTranscript.audio_channel === 1 ? "You · microphone · live" : interimTranscript.speaker_id === null ? "Transcribing…" : `Speaker ${interimTranscript.speaker_id + 1} · live`}</div><p>{interimTranscript.text}</p></div></div>}
-                {transcriptSegments.map((segment) => <article className="transcript-segment" id={`transcript-segment-${segment.id}`} data-start-seconds={segment.start_seconds} key={segment.id}><time>{formatTranscriptTime(segment.start_seconds)}</time><div className="transcript-segment-body"><div className="transcript-speaker">{segment.audio_channel === 1 ? "You · microphone" : segment.audio_channel === 0 ? (segment.speaker_id === null ? "Meeting participant" : `Meeting speaker ${segment.speaker_id + 1}`) : segment.speaker_id === null ? "Speaker not identified" : `Speaker ${segment.speaker_id + 1}`}{segment.quality_flags?.includes("possible_cross_channel_echo") ? <span className="transcript-quality-flag" title="Similar words were detected on the other audio channel at a nearby time. This may be acoustic bleed, but could also be genuine overlapping speech.">Possible mic/meeting echo</span> : null}</div><p>{segment.text}</p>{segment.words?.length ? <details className="word-timing-details"><summary>Word timing <span>＋</span></summary><div className="word-timing-list">{segment.words.map((word, index) => <span key={`${segment.id}-${index}`}>{word.punctuated_word ?? word.word} <small>{word.timing_valid === false ? "timing check failed" : word.language ? `${word.language} · ` : ""}{typeof word.start === "number" ? formatTranscriptTime(word.start) : ""}</small></span>)}</div></details> : null}</div></article>)}
+                {transcriptSegments.map((segment) => <article className={`transcript-segment ${transcriptFocus?.segmentId === segment.id && activeTab === "transcript" ? "transcript-segment-focused" : ""}`} id={`transcript-segment-${segment.id}`} data-start-seconds={segment.start_seconds} key={segment.id}><time>{formatTranscriptTime(segment.start_seconds)}</time><div className="transcript-segment-body"><div className="transcript-speaker">{segment.audio_channel === 1 ? "You · microphone" : segment.audio_channel === 0 ? (segment.speaker_id === null ? "Meeting participant" : `Meeting speaker ${segment.speaker_id + 1}`) : segment.speaker_id === null ? "Speaker not identified" : `Speaker ${segment.speaker_id + 1}`}{segment.quality_flags?.includes("possible_cross_channel_echo") ? <span className="transcript-quality-flag" title="Similar words were detected on the other audio channel at a nearby time. This may be acoustic bleed, but could also be genuine overlapping speech.">Possible mic/meeting echo</span> : null}</div><p>{segment.text}</p>{segment.words?.length ? <details className="word-timing-details"><summary>Word timing <span>＋</span></summary><div className="word-timing-list">{segment.words.map((word, index) => <span key={`${segment.id}-${index}`}>{word.punctuated_word ?? word.word} <small>{word.timing_valid === false ? "timing check failed" : word.language ? `${word.language} · ` : ""}{typeof word.start === "number" ? formatTranscriptTime(word.start) : ""}</small></span>)}</div></details> : null}</div></article>)}
                 {transcriptSegments.length > 0 && <p className="transcript-persistence-note">✓ {transcriptSegments.length} finalized segment{transcriptSegments.length === 1 ? "" : "s"} saved for this meeting.</p>}
               </div>}
 
-              {activeTab === "catchup" && <div className="tab-content">
-                <div className="content-heading"><div><h3>Catch me up</h3></div><span className={`preview-tag ${catchupItems.length ? "ready-tag" : ""}`}>{catchupItems.length ? "AVAILABLE" : "EMPTY"}</span></div>
-                {catchupItems.length === 0 ? <div className="transcript-empty"><span className="empty-symbol">↺</span><strong>No structured context yet</strong><p>When meeting memory is extracted, proposals, decisions, action items and unresolved questions will appear here.</p><button className="outline-button memory-inline-button" type="button" onClick={() => setActiveTab("memory")}>View meeting memory</button></div> : catchupItems.map((item) => <article className="memory-item-card" key={item.id}><div className="memory-card-top"><span className={`memory-type-tag type-${item.item_type}`}>{item.item_type.replaceAll("_", " ")}</span><time>{formatTranscriptTime(item.start_seconds)}</time></div><h4>{item.title}</h4><p>{item.content}</p><blockquote>{item.evidence_quote}</blockquote></article>)}
+              {activeTab === "catchup" && <div className="tab-content recovery-tab-content">
+                <div className="content-heading"><div><h3>Catch me up</h3><p>A chronological briefing of the recent discussion—not a full-meeting summary.</p></div><span className={`preview-tag ${latestCatchupAnswer ? "ready-tag" : ""}`}>{latestCatchupAnswer ? "UPDATED" : "READY"}</span></div>
+                <div className="recovery-intro recovery-catchup-intro">
+                  <strong>What happened while you were away?</strong>
+                  <p>Contexa reviews the latest five minutes and organizes the discussion in time order: changes, proposals, decisions, follow-ups and open questions.</p>
+                  <button className="recovery-primary-button" type="button" disabled={!selectedMeetingId || chatSending} onClick={() => runContextRecovery("catch_up")}>
+                    {chatSending ? "Preparing briefing…" : "Catch me up on the last 5 minutes"}
+                  </button>
+                </div>
+                {latestCatchupAnswer ? <article className="recovery-answer-card"><div className="recovery-answer-heading"><strong>Recent discussion briefing</strong><span>Meeting-grounded</span></div><p>{stripInternalTranscriptIds(latestCatchupAnswer.content)}</p>{latestCatchupAnswer.evidence?.length ? <div className="chat-evidence"><span>Supporting transcript</span>{latestCatchupAnswer.evidence.map((evidence, index) => <button type="button" key={`${latestCatchupAnswer.id}-${evidence.segment_id}-${index}`} onClick={() => openChatEvidence(evidence)}><span>{formatTranscriptTime(evidence.start_seconds)}</span><q>{evidence.quote}</q><span aria-hidden="true">↗</span></button>)}</div> : <div className="chat-no-evidence">No matching transcript quote was found for this briefing.</div>}</article> : <div className="recovery-empty-state">Your catch-up briefing will appear here after you request it.</div>}
+                {catchupItems.length > 0 && <section className="recovery-highlights"><h4>Latest structured highlights</h4>{catchupItems.map((item) => <article className="memory-item-card" key={item.id}><div className="memory-card-top"><span className={`memory-type-tag type-${item.item_type}`}>{item.item_type.replaceAll("_", " ")}</span><time>{formatTranscriptTime(item.start_seconds)}</time></div><h4>{item.title}</h4><p>{item.content}</p></article>)}</section>}
+                {!selectedMemoryItems.length && !transcriptSegments.length && <div className="transcript-empty"><span className="empty-symbol">↺</span><strong>No meeting content yet</strong><p>Start capturing a meeting before asking for a catch-up.</p></div>}
+              </div>}
+
+              {activeTab === "lost" && <div className="tab-content recovery-tab-content">
+                <div className="content-heading"><div><h3>I’m lost</h3><p>An explanation of the current discussion and the context behind it.</p></div><span className={`preview-tag ${latestLostAnswer ? "ready-tag" : ""}`}>{latestLostAnswer ? "UPDATED" : "READY"}</span></div>
+                <div className="recovery-intro recovery-lost-intro">
+                  <strong>What are they talking about right now?</strong>
+                  <p>Contexa starts with the latest topic, traces the relevant lead-in, explains why the discussion reached this point and identifies what is still being decided.</p>
+                  <button className="recovery-primary-button" type="button" disabled={!selectedMeetingId || chatSending} onClick={() => runContextRecovery("lost")}>
+                    {chatSending ? "Reconstructing context…" : "Explain the current discussion"}
+                  </button>
+                </div>
+                {contextOverview?.current_topic && <article className="memory-item-card current-topic-highlight"><div className="memory-card-top"><span className="memory-type-tag type-topic">LATEST TOPIC</span><time>{formatTranscriptTime(contextOverview.current_topic.start_seconds)}</time></div><h4>{contextOverview.current_topic.title}</h4><p>{contextOverview.current_topic.content}</p><blockquote>{contextOverview.current_topic.evidence_quote}</blockquote></article>}
+                {latestLostAnswer ? <article className="recovery-answer-card"><div className="recovery-answer-heading"><strong>Current discussion explained</strong><span>Meeting-grounded</span></div><p>{stripInternalTranscriptIds(latestLostAnswer.content)}</p>{latestLostAnswer.evidence?.length ? <div className="chat-evidence"><span>Supporting transcript</span>{latestLostAnswer.evidence.map((evidence, index) => <button type="button" key={`${latestLostAnswer.id}-${evidence.segment_id}-${index}`} onClick={() => openChatEvidence(evidence)}><span>{formatTranscriptTime(evidence.start_seconds)}</span><q>{evidence.quote}</q><span aria-hidden="true">↗</span></button>)}</div> : <div className="chat-no-evidence">No matching transcript quote was found for this explanation.</div>}</article> : <div className="recovery-empty-state">Your current-discussion explanation will appear here after you request it.</div>}
+                {!selectedMemoryItems.length && !transcriptSegments.length && <div className="transcript-empty"><span className="empty-symbol">?</span><strong>No meeting context yet</strong><p>Start capturing a meeting before asking Contexa to explain its current discussion.</p></div>}
               </div>}
 
               {activeTab === "topic" && <div className="tab-content">
-                <div className="content-heading"><div><h3>Current topics</h3></div><span className={`preview-tag ${topicItems.length ? "ready-tag" : ""}`}>{topicItems.length ? `${topicItems.length} ITEMS` : "EMPTY"}</span></div>
+                <div className="content-heading"><div><h3>Current topic</h3><p>Latest topic extracted from this meeting’s memory.</p></div><span className={`preview-tag ${contextOverview?.current_topic ? "ready-tag" : ""}`}>{contextOverview?.current_topic ? "TRACKED" : "WAITING"}</span></div>
+                {contextOverview?.current_topic && <article className="memory-item-card current-topic-highlight"><div className="memory-card-top"><span className="memory-type-tag type-topic">CURRENT TOPIC</span><time>{formatTranscriptTime(contextOverview.current_topic.start_seconds)}</time></div><h4>{contextOverview.current_topic.title}</h4><p>{contextOverview.current_topic.content}</p><blockquote>{contextOverview.current_topic.evidence_quote}</blockquote></article>}
                 {topicItems.length === 0 ? <div className="transcript-empty"><span className="empty-symbol">⌖</span><strong>No topics extracted yet</strong><p>Topics and facts will appear here after structured memory has been processed.</p><button className="outline-button memory-inline-button" type="button" onClick={() => setActiveTab("memory")}>View meeting memory</button></div> : topicItems.map((item) => <article className="memory-item-card" key={item.id}><div className="memory-card-top"><span className={`memory-type-tag type-${item.item_type}`}>{item.item_type.replaceAll("_", " ")}</span><time>{formatTranscriptTime(item.start_seconds)}</time></div><h4>{item.title}</h4><p>{item.content}</p><blockquote>{item.evidence_quote}</blockquote></article>)}
               </div>}
 

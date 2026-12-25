@@ -22,3 +22,6 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid rgba(79, 70, 229, .28); outline-offset: 2px; }
 ::selection { color: #1d2460; background: #dce5ff; }
 a { color: inherit; }
+
+html[data-theme="dark"] { color-scheme: dark; background: #121922; }
+html[data-theme="dark"] body { color: #e5ebf7; background: #121922; }

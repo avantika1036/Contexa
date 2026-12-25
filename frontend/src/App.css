@@ -1183,3 +1183,2726 @@ html, body, #root {
 .transcription-diagnostics-details > p {
   color: #8793a7;
 }
+.chat-external-source { display: flex; flex-direction: column; gap: 4px; padding: 9px 10px; border: 1px solid #e1e8ef; border-radius: 8px; color: #536178; background: #fbfcff; text-decoration: none; }
+.chat-external-source strong { color: #5148ca; font-size: 11.5px; }
+.chat-external-source small { color: #758198; font-size: 10.5px; line-height: 1.45; }
+.chat-external-source:hover { border-color: #c9c4fb; background: #f7f6ff; }
+.chat-retrieval-mode { margin-top: 7px; color: #9aa3b3; font-size: 9.5px; }
+.catchup-actions { margin: 4px 0 12px; }
+.current-topic-highlight { border-color: #dedbfb; background: #fcfbff; }
+
+/* Phase 6.1 — readable meeting content, recovery modes, history controls. */
+.sidebar-meeting-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+}
+.sidebar-meeting-row .sidebar-meeting-item {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.sidebar-meeting-delete {
+  display: grid;
+  place-items: center;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #91a0bc;
+  background: transparent;
+  opacity: .72;
+  transition: color .15s ease, background .15s ease, border-color .15s ease, opacity .15s ease;
+}
+.sidebar-meeting-delete svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sidebar-meeting-delete:hover:not(:disabled),
+.sidebar-meeting-delete:focus-visible {
+  color: #ffc1c8;
+  background: rgba(185, 56, 75, .17);
+  border-color: rgba(255, 176, 187, .18);
+  opacity: 1;
+}
+.sidebar-meeting-delete:disabled { cursor: wait; opacity: .45; }
+.delete-spinner { font-size: 16px; line-height: 1; }
+.sidebar-load-older {
+  width: 100%;
+  min-height: 32px;
+  margin: 7px 0 2px;
+  padding: 6px 8px;
+  border: 1px solid rgba(163, 168, 255, .2);
+  border-radius: 8px;
+  color: #c6c9ef;
+  background: rgba(120, 113, 255, .09);
+  font: 600 11.5px/1.3 "Segoe UI", sans-serif;
+}
+.sidebar-load-older:hover:not(:disabled) { background: rgba(120, 113, 255, .17); color: #fff; }
+
+/* Give primary reading surfaces room to breathe at normal desktop scale. */
+.chat-message > p { font-size: 14.5px; line-height: 1.78; }
+.chat-message-label { font-size: 12.5px; }
+.chat-broader-context p { font-size: 13.8px; line-height: 1.75; }
+.chat-context-label { font-size: 12.5px; }
+.chat-context-label span { font-size: 11px; }
+.chat-evidence > span { font-size: 11.8px; }
+.chat-evidence q { font-size: 12.8px; line-height: 1.65; }
+.chat-evidence button > span:first-child { font-size: 11.5px; }
+.chat-external-source strong { font-size: 13px; line-height: 1.5; }
+.chat-external-source small { font-size: 12px; line-height: 1.6; }
+.chat-retrieval-mode, .chat-no-evidence { font-size: 11.5px; }
+.chat-input-row textarea { font-size: 14px; line-height: 1.6; }
+.chat-composer-footer { font-size: 11px; line-height: 1.5; }
+.chat-suggestions button { font-size: 12.5px; min-height: 36px; }
+.chat-scope-row button { font-size: 11.5px; min-height: 30px; }
+.transcript-segment p, .transcript-segment-body p, .interim-transcript p { font-size: 14px; line-height: 1.75; }
+.transcript-speaker { font-size: 12px; }
+.transcript-segment time { font-size: 11.5px; }
+.memory-item-card h4 { font-size: 14px; line-height: 1.5; }
+.memory-item-card > p { font-size: 13.5px; line-height: 1.75; }
+.memory-item-card blockquote { font-size: 12.5px; line-height: 1.7; }
+.memory-status-line, .memory-evidence-footer { font-size: 11.5px; line-height: 1.6; }
+.memory-type-tag { font-size: 10.5px; }
+.content-heading h3 { font-size: 16px; }
+.content-heading p { font-size: 12.5px; line-height: 1.6; }
+.copilot-tabs button { font-size: 12px; }
+.sidebar-meeting-title { font-size: 12.5px; line-height: 1.4; }
+.sidebar-meeting-meta { font-size: 10.8px; }
+.sidebar-history-heading { font-size: 10.8px; }
+.sidebar-history-heading .nav-count { font-size: 11.5px; }
+.overview-highlight-copy strong { font-size: 14px; }
+.overview-highlight-copy > span { font-size: 13px; line-height: 1.65; }
+.overview-mini-title, .overview-list-item, .overview-topic-row { font-size: 12.8px; line-height: 1.55; }
+.overview-mini-meta { font-size: 11.5px; }
+.overview-card-heading p, .overview-list-card .overview-empty { font-size: 12.5px; }
+.meeting-subtitle, .session-message { font-size: 13px; }
+
+.recovery-tab-content { display: flex; flex-direction: column; gap: 14px; }
+.recovery-intro {
+  padding: 16px;
+  border: 1px solid #e4e5f5;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #fff, #faf9ff);
+}
+.recovery-intro strong { display: block; color: #2f3a54; font-size: 15px; line-height: 1.45; }
+.recovery-intro p { margin: 7px 0 13px; color: #697791; font-size: 13.2px; line-height: 1.7; }
+.recovery-catchup-intro { border-color: #dcebe5; background: linear-gradient(145deg, #fff, #f7fbf8); }
+.recovery-lost-intro { border-color: #e3e1f4; background: linear-gradient(145deg, #fff, #f8f7ff); }
+.recovery-primary-button {
+  min-height: 38px;
+  padding: 8px 13px;
+  border: 1px solid #d7d3fa;
+  border-radius: 8px;
+  color: #4b43c2;
+  background: #f3f1ff;
+  font: 700 12.5px/1.35 "Segoe UI", sans-serif;
+}
+.recovery-primary-button:hover:not(:disabled) { border-color: #bdb7f4; background: #ebe9ff; }
+.recovery-answer-card {
+  padding: 15px;
+  border: 1px solid #e2e7f0;
+  border-radius: 11px;
+  background: #fff;
+}
+.recovery-answer-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
+.recovery-answer-heading strong { color: #34415a; font-size: 13.5px; }
+.recovery-answer-heading span { color: #268064; font-size: 10.8px; font-weight: 700; }
+.recovery-answer-card > p { margin: 0; color: #34435c; font-size: 14px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.recovery-answer-card .chat-evidence { margin-top: 14px; }
+.recovery-empty-state { padding: 14px; border: 1px dashed #dfe4ee; border-radius: 10px; color: #78859b; background: #fafbfe; font-size: 13px; line-height: 1.6; }
+.recovery-highlights { display: flex; flex-direction: column; gap: 8px; }
+.recovery-highlights > h4 { margin: 2px 0 0; color: #65728a; font-size: 12.5px; }
+.recovery-highlights .memory-item-card { margin: 0; }
+
+@media (max-width: 1120px) {
+  .sidebar-meeting-title { font-size: 11.8px; }
+}
+@media (max-width: 720px) {
+  .sidebar-meeting-delete { display: none; }
+  .chat-message > p, .recovery-answer-card > p { font-size: 14px; }
+  .recovery-intro p { font-size: 12.8px; }
+}
+
+/* UI refinement 2026-12-25: balanced text, spaced tabs, single-line scope controls. */
+
+/* Slightly reduce reading text after the previous global enlargement, without
+   shrinking headings or interactive controls. */
+.chat-message > p {
+  font-size: 12.6px;
+  line-height: 1.68;
+}
+.chat-broader-context p {
+  font-size: 12.1px;
+  line-height: 1.65;
+}
+.transcript-segment-body p,
+.interim-transcript p {
+  font-size: 11px;
+  line-height: 1.65;
+}
+.memory-item-card > p {
+  font-size: 10.4px;
+  line-height: 1.62;
+}
+.chat-evidence q {
+  font-size: 11.2px;
+  line-height: 1.55;
+}
+
+/* Make the advanced diagnostics control easy to spot and read. */
+.manual-capture-details > summary {
+  gap: 12px;
+  padding: 13px 14px;
+}
+.manual-capture-details > summary strong {
+  font-size: 12.6px;
+  line-height: 1.4;
+}
+.manual-capture-details > summary small {
+  margin-top: 4px;
+  font-size: 10.4px;
+  line-height: 1.4;
+}
+.manual-capture-details > summary .optional-label {
+  font-size: 9px;
+  padding: 4px 7px;
+}
+
+/* The tabs retain comfortable separation. They stay on one line and scroll
+   horizontally only on windows too narrow to fit all labels. */
+.copilot-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: stretch;
+  gap: 5px;
+  padding-inline: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  scrollbar-color: #d9dcef transparent;
+}
+.copilot-tabs button {
+  flex: 0 0 auto;
+  min-width: max-content;
+  padding-inline: 9px;
+  font-size: 11.2px;
+  line-height: 1.3;
+}
+.copilot-tabs button.selected::after {
+  right: 8px;
+  left: 8px;
+}
+
+/* Keep all answer scopes on one row. A narrow panel can scroll the controls
+   rather than unexpectedly wrapping Tavily onto a second line. */
+.chat-scope-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 1px 1px 5px;
+  scrollbar-width: thin;
+  scrollbar-color: #d9dcef transparent;
+}
+.chat-scope-row button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  min-height: 29px;
+  padding: 5px 10px;
+  font-size: 10.3px;
+}
+
+/* Give the microphone safety note its own padded callout so the text never
+   touches the manual-capture card border. */
+.manual-capture-details > .manual-capture-mute-note {
+  display: block;
+  box-sizing: border-box;
+  margin: 12px 14px 14px;
+  padding: 10px 12px;
+  border: 1px solid #f0e2bd;
+  border-radius: 8px;
+  color: #795a20;
+  background: #fffaf0;
+  font-size: 10.8px;
+  line-height: 1.6;
+}
+
+@media (max-width: 720px) {
+  .copilot-tabs { gap: 3px; padding-inline: 7px; }
+  .copilot-tabs button { padding-inline: 8px; font-size: 10.8px; }
+  .chat-scope-row { gap: 6px; }
+  .chat-scope-row button { font-size: 10px; }
+  .manual-capture-details > .manual-capture-mute-note {
+    margin: 10px 11px 12px;
+    padding: 9px 10px;
+  }
+}
+
+/* UI refinement 2026-12-25: wrapped context tabs and slightly smaller overview text. */
+
+/* Keep every Meeting context tab visible without a second horizontal scrollbar.
+   Tabs wrap into a second row when the panel is not wide enough; the panel's
+   existing vertical content scroller remains the only scrolling surface. */
+.copilot-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: center;
+  justify-content: flex-start;
+  gap: 2px 6px;
+  width: 100%;
+  max-width: 100%;
+  min-height: 42px;
+  height: auto;
+  box-sizing: border-box;
+  padding: 6px 10px 5px;
+  overflow: visible;
+  white-space: normal;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.copilot-tabs::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.copilot-tabs button {
+  flex: 0 0 auto;
+  min-width: max-content;
+  max-width: 100%;
+  padding: 9px 7px 10px;
+  white-space: nowrap;
+  font-size: 10.8px;
+  line-height: 1.25;
+}
+.copilot-tabs button.selected::after {
+  right: 7px;
+  left: 7px;
+}
+
+/* Bring the overview back closer to its earlier, denser typography.
+   Chat answers and transcript text are intentionally untouched. */
+.overview-highlights-card .overview-card-heading h3 {
+  font-size: 13px;
+}
+.overview-highlights-card .overview-card-heading p {
+  font-size: 10.7px;
+  line-height: 1.45;
+}
+.overview-highlight-copy strong {
+  font-size: 11.6px;
+  line-height: 1.4;
+}
+.overview-highlight-copy > span {
+  font-size: 10.6px;
+  line-height: 1.5;
+}
+.overview-highlight-time {
+  font-size: 9px;
+}
+.overview-list-card .overview-card-heading h3 {
+  font-size: 12.7px;
+}
+.overview-mini-title {
+  font-size: 10.6px;
+  line-height: 1.45;
+}
+.overview-mini-meta {
+  font-size: 9px;
+}
+.overview-list-card .overview-empty {
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+@media (max-width: 720px) {
+  .copilot-tabs {
+    gap: 1px 4px;
+    padding: 5px 7px 4px;
+  }
+  .copilot-tabs button {
+    padding: 8px 6px 9px;
+    font-size: 10.4px;
+  }
+}
+
+/* Recovery answer cleanup + final balanced Meeting Context layout. */
+
+/* Keep all seven Meeting context tabs in one compact row without a second
+   horizontal scrollbar. The existing vertical content scroller remains. */
+.copilot-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.copilot-tabs::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.copilot-tabs button {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  padding: 9px 4px 10px;
+  text-align: center;
+  overflow: visible;
+  white-space: nowrap;
+  text-overflow: clip;
+  font-size: 10.2px;
+  letter-spacing: -0.08px;
+}
+.copilot-tabs button.selected::after { right: 5px; left: 5px; }
+
+/* Overview text: slightly larger than the current too-small pass, but still
+   more compact than the original oversized pass. Transcript/chat typography stays. */
+.overview-highlights-card .overview-card-heading h3 { font-size: 13.1px; }
+.overview-highlights-card .overview-card-heading p { font-size: 11px; line-height: 1.5; }
+.overview-highlight-copy strong { font-size: 12.1px; line-height: 1.45; }
+.overview-highlight-copy > span { font-size: 11.1px; line-height: 1.58; }
+.overview-highlight-time { font-size: 9.8px; }
+.overview-list-card .overview-card-heading h3 { font-size: 13px; }
+.overview-mini-title { font-size: 11.2px; line-height: 1.5; }
+.overview-mini-meta { font-size: 9.8px; }
+.overview-list-card .overview-empty { font-size: 11.1px; line-height: 1.55; }
+
+/* Evidence is separate from prose and appears as a readable list of clickable quotes. */
+.recovery-answer-card .chat-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 15px;
+  padding-top: 13px;
+  border-top: 1px solid #edf0f5;
+}
+.recovery-answer-card .chat-evidence > span {
+  display: block;
+  margin: 0 0 2px;
+  color: #66738a;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.recovery-answer-card .chat-evidence button {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 14px;
+  align-items: start;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 9px 10px;
+  border: 1px solid #e7ebf2;
+  border-radius: 8px;
+  background: #fbfcff;
+  text-align: left;
+}
+.recovery-answer-card .chat-evidence button > span:first-child {
+  padding-top: 1px;
+  color: #78859a;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.recovery-answer-card .chat-evidence button q {
+  display: block;
+  min-width: 0;
+  color: #44516a;
+  font-size: 11.8px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.recovery-answer-card .chat-evidence button > span:last-child { color: #756bd2; font-size: 12px; }
+.recovery-answer-card .chat-evidence button:hover { border-color: #d4d0f7; background: #f8f7ff; }
+
+/* The narrative briefing already includes decisions and tasks. Hide the duplicate
+   structured-memory list immediately beneath the same answer. */
+.recovery-highlights { display: none !important; }
+
+@media (max-width: 1120px) {
+  .copilot-tabs button { padding-inline: 3px; font-size: 9.7px; }
+}
+@media (max-width: 720px) {
+  .copilot-tabs { padding-inline: 3px; }
+  .copilot-tabs button { padding: 8px 2px 9px; font-size: 9.2px; }
+}
+
+/* UI refinement 2026-12-25: unified context tabs and readable overview/transcript. */
+
+/* One consistent tab system: identical font, weight, height, padding and alignment
+   for Ask Contexa, Transcript, Catch me up, I'm lost, Current topic, Key decisions
+   and Memory. No horizontal scrollbar and no wrapping on the normal desktop panel. */
+.copilot-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 46px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.copilot-tabs::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.copilot-tabs > button,
+.copilot-tabs > button.selected {
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  max-width: none;
+  height: 46px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 0;
+  font-family: "Segoe UI", sans-serif;
+  font-size: 11.8px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0;
+  text-align: center;
+  text-transform: none;
+  white-space: nowrap;
+}
+.copilot-tabs > button.selected::after {
+  right: 7px;
+  left: 7px;
+  bottom: 0;
+}
+
+/* Restore comfortable transcript reading. The prior 11px override was too small;
+   this sits close to the original readable 12.8px treatment without enlarging
+   the speaker/timestamp metadata excessively. */
+.transcript-segment-body p,
+.transcript-segment p,
+.interim-transcript p {
+  font-size: 12.5px;
+  line-height: 1.72;
+  font-weight: 450;
+}
+.transcript-speaker {
+  font-size: 12.2px;
+  line-height: 1.35;
+}
+.transcript-segment time {
+  font-size: 10.8px;
+}
+.transcript-word-timing,
+.transcript-word-timing button {
+  font-size: 11.2px;
+}
+
+/* Overview: slightly increase the currently small summary/decision/action text,
+   but keep it more compact than the earlier oversized pass. */
+.overview-highlights-card .overview-card-heading h3,
+.overview-list-card .overview-card-heading h3 {
+  font-size: 13.4px;
+  line-height: 1.4;
+}
+.overview-highlights-card .overview-card-heading p {
+  font-size: 11.3px;
+  line-height: 1.5;
+}
+.overview-highlight-copy strong {
+  font-size: 12.6px;
+  line-height: 1.48;
+}
+.overview-highlight-copy > span {
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.overview-highlight-time {
+  font-size: 10px;
+}
+.overview-mini-title {
+  font-size: 11.7px;
+  line-height: 1.52;
+}
+.overview-mini-meta {
+  font-size: 9.8px;
+}
+.overview-list-card .overview-empty,
+.overview-list-item,
+.overview-topic-row {
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+@media (max-width: 1120px) {
+  .copilot-tabs > button,
+  .copilot-tabs > button.selected {
+    padding-inline: 3px;
+    font-size: 11px;
+  }
+  .transcript-segment-body p,
+  .transcript-segment p,
+  .interim-transcript p {
+    font-size: 12.2px;
+  }
+}
+
+@media (max-width: 720px) {
+  .copilot-tabs {
+    min-height: 42px;
+    padding-inline: 2px;
+  }
+  .copilot-tabs > button,
+  .copilot-tabs > button.selected {
+    height: 42px;
+    padding-inline: 2px;
+    font-size: 9.8px;
+  }
+}
+
+/* UI refinement 2026-12-25: equal-width context tabs and balanced recovery text. */
+
+/* Use a seven-cell grid rather than shrinking nowrap flex buttons. Each tab now
+   has the same width, padding, type scale and hit area. Longer labels may wrap
+   inside their own cell, so Current topic and Key decisions cannot collide. */
+.copilot-panel > .copilot-tabs {
+  display: grid !important;
+  grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+  align-items: stretch;
+  justify-content: stretch;
+  gap: 0 3px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 50px;
+  height: auto;
+  box-sizing: border-box;
+  padding: 0 7px;
+  overflow-x: hidden;
+  overflow-y: hidden;
+  white-space: normal;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.copilot-panel > .copilot-tabs::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.copilot-panel > .copilot-tabs > button,
+.copilot-panel > .copilot-tabs > button.selected {
+  display: flex;
+  flex: none !important;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 0 !important;
+  max-width: 100%;
+  min-height: 50px;
+  height: auto;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 3px 10px;
+  border: 0;
+  border-radius: 0;
+  color: #8995a9;
+  background: transparent;
+  font-family: "Segoe UI", sans-serif;
+  font-size: 11.2px !important;
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: 0;
+  text-align: center;
+  text-transform: none;
+  white-space: normal !important;
+  overflow-wrap: normal;
+  word-break: normal;
+  text-overflow: clip;
+}
+.copilot-panel > .copilot-tabs > button:hover { color: #4b45bd; }
+.copilot-panel > .copilot-tabs > button.selected { color: #5d55d5; }
+.copilot-panel > .copilot-tabs > button.selected::after {
+  right: 9px;
+  bottom: 0;
+  left: 9px;
+  height: 2px;
+}
+
+/* Catch me up and I'm lost use the same reading scale as other Meeting Context
+   panels. Keep hierarchy, but avoid the larger 14–15px paragraphs. */
+.recovery-tab-content .content-heading h3 {
+  font-size: 13.8px;
+  line-height: 1.4;
+}
+.recovery-tab-content .content-heading p {
+  font-size: 10.8px;
+  line-height: 1.5;
+}
+.recovery-intro strong {
+  font-size: 13.2px;
+  line-height: 1.45;
+}
+.recovery-intro p {
+  font-size: 11.8px;
+  line-height: 1.62;
+}
+.recovery-primary-button {
+  min-height: 35px;
+  padding: 7px 11px;
+  font-size: 11.4px;
+  line-height: 1.4;
+}
+.recovery-answer-heading strong {
+  font-size: 12.3px;
+  line-height: 1.4;
+}
+.recovery-answer-heading span {
+  font-size: 10.2px;
+}
+.recovery-answer-card > p {
+  font-size: 12.4px;
+  line-height: 1.68;
+}
+.recovery-answer-card .chat-evidence > span {
+  font-size: 10.8px;
+}
+.recovery-answer-card .chat-evidence button > span:first-child {
+  font-size: 10.2px;
+}
+.recovery-answer-card .chat-evidence button q {
+  font-size: 11.2px;
+  line-height: 1.55;
+}
+
+@media (max-width: 900px) {
+  .copilot-panel > .copilot-tabs {
+    gap: 0 1px;
+    padding-inline: 4px;
+  }
+  .copilot-panel > .copilot-tabs > button,
+  .copilot-panel > .copilot-tabs > button.selected {
+    padding-inline: 2px;
+    font-size: 10.4px !important;
+  }
+}
+@media (max-width: 560px) {
+  .copilot-panel > .copilot-tabs {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  }
+  .copilot-panel > .copilot-tabs > button,
+  .copilot-panel > .copilot-tabs > button.selected {
+    min-height: 44px;
+    padding: 7px 2px 9px;
+    font-size: 10.2px !important;
+  }
+}
+
+/* UI refinement 2026-12-25: uniform single-line Meeting Context tabs. */
+
+/* Natural-width tabs avoid the awkward word wrapping produced by seven equal
+   grid cells. Equal padding + identical typography + space-between keep the row
+   balanced while each label stays on one line. */
+.copilot-panel > .copilot-tabs,
+.copilot-tabs {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: stretch !important;
+  justify-content: space-between !important;
+  gap: 0 !important;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 46px;
+  height: auto;
+  box-sizing: border-box;
+  padding: 0 9px !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none;
+}
+.copilot-panel > .copilot-tabs::-webkit-scrollbar,
+.copilot-tabs::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.copilot-panel > .copilot-tabs > button,
+.copilot-tabs > button,
+.copilot-panel > .copilot-tabs > button.selected,
+.copilot-tabs > button.selected {
+  display: inline-flex !important;
+  flex: 0 0 auto !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: auto !important;
+  min-width: max-content !important;
+  max-width: none !important;
+  min-height: 46px !important;
+  height: 46px !important;
+  box-sizing: border-box !important;
+  margin: 0 !important;
+  padding: 10px clamp(7px, .85vw, 12px) 11px !important;
+  border: 0;
+  border-radius: 0;
+  font-family: "Segoe UI", sans-serif !important;
+  font-size: 11.2px !important;
+  font-weight: 700 !important;
+  line-height: 1.25 !important;
+  letter-spacing: 0 !important;
+  text-align: center !important;
+  text-transform: none !important;
+  white-space: nowrap !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+}
+.copilot-panel > .copilot-tabs > button.selected::after,
+.copilot-tabs > button.selected::after {
+  right: 8px !important;
+  bottom: 0 !important;
+  left: 8px !important;
+  height: 2px !important;
+}
+
+/* On small windows keep labels intact and use two compact rows rather than
+   shrinking words into collisions or introducing horizontal scrolling. */
+@media (max-width: 620px) {
+  .copilot-panel > .copilot-tabs,
+  .copilot-tabs {
+    flex-wrap: wrap !important;
+    justify-content: space-around !important;
+    min-height: 0;
+    padding: 3px 6px !important;
+  }
+  .copilot-panel > .copilot-tabs > button,
+  .copilot-tabs > button,
+  .copilot-panel > .copilot-tabs > button.selected,
+  .copilot-tabs > button.selected {
+    min-height: 40px !important;
+    height: 40px !important;
+    padding: 8px 8px 9px !important;
+    font-size: 10.5px !important;
+  }
+}
+
+/* UI fix 2026-12-25: all seven Meeting Context tabs remain visible. */
+/* The previous natural-width/flex:0 tabs could exceed the panel and were clipped,
+   hiding Memory. A seven-cell grid gives each label a bounded, equal-width slot. */
+.copilot-panel > .copilot-tabs,
+.copilot-tabs {
+  display: grid !important;
+  grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+  grid-auto-flow: row !important;
+  align-items: stretch !important;
+  justify-content: stretch !important;
+  gap: 0 !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  min-height: 46px !important;
+  height: auto !important;
+  box-sizing: border-box !important;
+  padding: 0 4px !important;
+  overflow: visible !important;
+  white-space: nowrap !important;
+  scrollbar-width: none !important;
+}
+.copilot-panel > .copilot-tabs::-webkit-scrollbar,
+.copilot-tabs::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+.copilot-panel > .copilot-tabs > button,
+.copilot-tabs > button,
+.copilot-panel > .copilot-tabs > button.selected,
+.copilot-tabs > button.selected {
+  display: flex !important;
+  flex: none !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  min-height: 46px !important;
+  height: 46px !important;
+  box-sizing: border-box !important;
+  margin: 0 !important;
+  padding: 0 2px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  font-family: "Segoe UI", sans-serif !important;
+  font-size: 10.4px !important;
+  font-weight: 700 !important;
+  line-height: 1.2 !important;
+  letter-spacing: 0 !important;
+  text-align: center !important;
+  text-transform: none !important;
+  white-space: nowrap !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+}
+.copilot-panel > .copilot-tabs > button.selected::after,
+.copilot-tabs > button.selected::after {
+  right: 5px !important;
+  bottom: 0 !important;
+  left: 5px !important;
+  height: 2px !important;
+}
+
+/* On genuinely narrow windows, keep complete labels and move the last tabs to
+   a second row instead of clipping them or introducing horizontal scrolling. */
+@media (max-width: 720px) {
+  .copilot-panel > .copilot-tabs,
+  .copilot-tabs {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    min-height: 88px !important;
+    padding: 2px 4px !important;
+  }
+  .copilot-panel > .copilot-tabs > button,
+  .copilot-tabs > button,
+  .copilot-panel > .copilot-tabs > button.selected,
+  .copilot-tabs > button.selected {
+    min-height: 42px !important;
+    height: 42px !important;
+    font-size: 10.4px !important;
+  }
+}
+
+
+
+/* -------------------------------------------------------------
+   Contexa theme system: System / Light / Dark
+   The dark theme intentionally keeps the navigation rail dark in
+   both themes while lifting the workspace surfaces into slate tones.
+   ------------------------------------------------------------- */
+.theme-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid #e4e8f0;
+  border-radius: 8px;
+  color: #75829a;
+  background: rgba(255,255,255,.82);
+}
+.theme-control-icon { font-size: 15px; line-height: 1; }
+.theme-select {
+  min-width: 68px;
+  padding: 5px 18px 5px 0;
+  border: 0;
+  outline: 0;
+  color: #53617a;
+  background: transparent;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.brand-logo { width: 39px; height: 39px; flex: 0 0 39px; display: block; object-fit: contain; border-radius: 10px; }
+.brand-wordmark { color: #fff; font-size: 21px; font-weight: 800; letter-spacing: -.7px; }
+
+/* Animated first-run welcome / start screen. */
+.welcome-screen {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  width: 100%;
+  height: 100dvh;
+  min-height: 560px;
+  flex-direction: column;
+  overflow: hidden;
+  color: #202b45;
+  background: radial-gradient(ellipse at 50% 43%, #f0efff 0%, #f7f8fc 42%, #eef3fa 100%);
+}
+.welcome-background-orb { position: absolute; z-index: -1; width: 440px; height: 440px; border-radius: 50%; filter: blur(3px); opacity: .42; pointer-events: none; }
+.welcome-background-orb-one { top: -230px; right: -120px; background: radial-gradient(circle, #c9c4ff 0%, rgba(201,196,255,0) 70%); animation: welcome-drift 12s ease-in-out infinite alternate; }
+.welcome-background-orb-two { bottom: -270px; left: -120px; background: radial-gradient(circle, #b4dff0 0%, rgba(180,223,240,0) 70%); animation: welcome-drift 14s ease-in-out infinite alternate-reverse; }
+.welcome-topbar { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; padding: 24px 34px; }
+.welcome-brand { display: inline-flex; align-items: center; gap: 10px; color: #273451; font-size: 19px; font-weight: 800; letter-spacing: -.6px; }
+.welcome-brand img { width: 37px; height: 37px; object-fit: contain; }
+.welcome-content { width: min(650px, calc(100% - 40px)); display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; padding: 10px 0 38px; margin: 0 auto; text-align: center; }
+.welcome-mark-stage { position: relative; display: grid; width: 220px; height: 190px; place-items: center; margin-bottom: 1px; }
+.welcome-hero-logo { position: relative; z-index: 2; width: 146px; height: 146px; object-fit: contain; filter: drop-shadow(0 22px 28px rgba(65,54,160,.22)); animation: welcome-float 4.2s ease-in-out infinite; }
+.welcome-orbit { position: absolute; display: block; border: 1px solid rgba(112,103,225,.20); border-radius: 50%; animation: welcome-orbit 12s linear infinite; }
+.welcome-orbit-one { width: 184px; height: 184px; border-style: dashed; }
+.welcome-orbit-two { width: 215px; height: 155px; transform: rotate(-30deg); animation-duration: 16s; animation-direction: reverse; }
+.welcome-orbit-three { width: 154px; height: 210px; transform: rotate(35deg); animation-duration: 20s; }
+.welcome-spark { position: absolute; z-index: 3; width: 7px; height: 7px; border-radius: 50%; background: #8278ef; box-shadow: 0 0 0 5px rgba(130,120,239,.11), 0 0 20px rgba(130,120,239,.45); }
+.welcome-spark-one { top: 20px; right: 26px; animation: welcome-sparkle 2.8s ease-in-out infinite; }
+.welcome-spark-two { bottom: 30px; left: 28px; width: 5px; height: 5px; background: #4ba8ba; animation: welcome-sparkle 3.2s ease-in-out infinite .8s; }
+.welcome-eyebrow { display: inline-flex; align-items: center; gap: 10px; margin: 4px 0 17px; color: #7773ad; font-size: 11.5px; font-weight: 800; letter-spacing: 2px; animation: welcome-reveal .7s both .1s; }
+.welcome-eyebrow > span { width: 18px; height: 2px; border-radius: 2px; background: linear-gradient(90deg,#8278ef,#44a3b5); }
+.welcome-content h1 { margin: 0; color: #1c2943; font-size: clamp(42px, 6.4vw, 68px); font-weight: 800; line-height: .99; letter-spacing: -3.5px; animation: welcome-reveal .75s both .2s; }
+.welcome-content h1 span { color: #6259d7; }
+.welcome-description { max-width: 560px; margin: 20px 0 27px; color: #748199; font-size: 16px; line-height: 1.8; animation: welcome-reveal .75s both .32s; }
+.welcome-start-button { position: relative; display: inline-flex; min-width: 210px; min-height: 52px; align-items: center; justify-content: center; gap: 16px; overflow: hidden; padding: 0 21px; border: 0; border-radius: 12px; color: #fff; background: linear-gradient(105deg,#766bed 0%,#584bd4 58%,#328eaa 100%); box-shadow: 0 11px 28px rgba(87,75,204,.25), inset 0 1px 0 rgba(255,255,255,.25); font-size: 14px; font-weight: 800; letter-spacing: .1px; cursor: pointer; transition: transform .2s ease, box-shadow .2s ease; animation: welcome-reveal .75s both .42s, welcome-button-pulse 3.5s ease-in-out 1.5s infinite; }
+.welcome-start-button:hover { transform: translateY(-3px); box-shadow: 0 16px 34px rgba(87,75,204,.32), inset 0 1px 0 rgba(255,255,255,.25); }
+.welcome-start-button:active { transform: translateY(0) scale(.985); }
+.welcome-start-arrow { display: inline-block; padding: 0; border: 0; color: rgba(255,255,255,.96); background: transparent; font-size: 25px; font-weight: 400; line-height: 1; transition: transform .2s ease; }
+.welcome-start-button:hover .welcome-start-arrow { transform: translateX(3px); }
+.welcome-button-glow { position: absolute; top: -30%; left: -70%; width: 42%; height: 160%; background: linear-gradient(90deg,transparent,rgba(255,255,255,.24),transparent); transform: skewX(-20deg); animation: welcome-sweep 4.5s ease-in-out infinite 1s; }
+.welcome-footnote { margin: 16px 0 0; color: #98a2b4; font-size: 12px; letter-spacing: .3px; animation: welcome-reveal .7s both .54s; }
+.welcome-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 34px 21px; color: #9ba5b7; font-size: 10px; font-weight: 750; letter-spacing: 1px; }
+.welcome-footer > span:first-child { display: inline-flex; align-items: center; gap: 8px; }
+.welcome-footer-dot { width: 6px; height: 6px; border-radius: 50%; background: #48a98b; box-shadow: 0 0 0 4px rgba(72,169,139,.10); }
+@keyframes welcome-float { 0%,100% { transform: translateY(0) rotate(-1.5deg); } 50% { transform: translateY(-9px) rotate(1.5deg); } }
+@keyframes welcome-orbit { from { rotate: 0deg; } to { rotate: 360deg; } }
+@keyframes welcome-sparkle { 0%,100% { opacity: .45; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.3); } }
+@keyframes welcome-drift { from { transform: translate3d(0,0,0) scale(1); } to { transform: translate3d(28px,-22px,0) scale(1.12); } }
+@keyframes welcome-reveal { from { opacity: 0; translate: 0 14px; } to { opacity: 1; translate: 0 0; } }
+@keyframes welcome-button-pulse { 0%,100% { box-shadow: 0 11px 28px rgba(87,75,204,.25), 0 0 0 0 rgba(108,99,226,.13); } 50% { box-shadow: 0 11px 28px rgba(87,75,204,.25), 0 0 0 8px rgba(108,99,226,0); } }
+@keyframes welcome-sweep { 0%,65%,100% { left: -70%; } 35% { left: 135%; } }
+@media (max-width: 640px) {
+  .welcome-topbar { padding: 16px 18px; }
+  .welcome-content { padding-bottom: 28px; }
+  .welcome-mark-stage { transform: scale(.88); margin-bottom: -6px; }
+  .welcome-content h1 { letter-spacing: -2.4px; }
+  .welcome-description { font-size: 12.5px; }
+  .welcome-footer { padding: 14px 18px 17px; font-size: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .welcome-screen *, .welcome-screen *::before, .welcome-screen *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+
+/* Additional dark-mode coverage for utility details and contextual highlights. */
+
+
+/* Dark appearance contrast pass (2026-12-26).
+   Match the high-specificity overview card rules that otherwise retain their
+   light gradients, and keep card labels/body copy readable on slate surfaces. */
+@media (max-width: 640px) {
+  .welcome-eyebrow { font-size: 10.5px; letter-spacing: 1.5px; }
+  .welcome-description { font-size: 14px; }
+  .welcome-footnote { font-size: 11px; }
+  .welcome-footer { font-size: 8.8px; }
+}
+
+
+/* -------------------------------------------------------------
+   Dark theme refinement — neutral graphite/slate palette
+   Keep light mode unchanged; give each information type its own
+   semantic surface and preserve readable controls in dark mode.
+   ------------------------------------------------------------- */
+.theme-control:focus-within {
+  border-color: #9aa9b8;
+  box-shadow: 0 0 0 2px rgba(154, 169, 184, .14);
+}
+.theme-select:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* Transcript speaker labels need to be brighter than the dark-violet used in light mode. */
+
+/* Preserve the light-theme semantic tints for Decisions and Action Items in dark mode. */
+
+/* The summary separators should be quiet dividers, not bright white rules. */
+
+/* Advanced diagnostics is a dark card in both collapsed and expanded states. */
+
+/* A calmer, graphite welcome screen: keep brand purple in the logo and CTA only. */
+
+/* -------------------------------------------------------------
+   Contexa UI refinement — December 25, 2026 follow-up
+   Keep the light theme intact except for the welcome-screen shadow
+   balance. Dark mode uses a blue/indigo navy palette rather than
+   graphite, and every nested interactive surface follows the theme.
+   ------------------------------------------------------------- */
+
+/* A calmer light welcome page: retain the brand purple without the
+   heavy purple cast and deep shadows visible in the previous build. */
+.welcome-screen {
+  background: radial-gradient(ellipse at 50% 42%, #f8f7ff 0%, #fbfcff 46%, #f2f7fc 100%);
+}
+.welcome-background-orb { opacity: .24; }
+.welcome-hero-logo { filter: drop-shadow(0 12px 18px rgba(65, 54, 160, .11)); }
+.welcome-orbit { border-color: rgba(112, 103, 225, .14); }
+.welcome-content h1 span { color: #756edb; }
+.welcome-start-button {
+  background: linear-gradient(105deg, #8178e8 0%, #6d63d9 58%, #5a9bad 100%);
+  box-shadow: 0 7px 17px rgba(87, 75, 204, .13), inset 0 1px 0 rgba(255,255,255,.22);
+  animation: welcome-reveal .75s both .42s;
+}
+.welcome-start-button:hover {
+  box-shadow: 0 10px 22px rgba(87, 75, 204, .17), inset 0 1px 0 rgba(255,255,255,.24);
+}
+
+/* Do not leave a permanent highlighted wrapper after changing theme.
+   Keyboard focus remains visible on the actual select control. */
+.theme-control:focus-within {
+  border-color: #e4e8f0 !important;
+  box-shadow: none !important;
+}
+.theme-select:focus { outline: none; box-shadow: none; }
+.theme-select:focus-visible {
+  outline: 2px solid rgba(108, 99, 226, .45);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* Seven equal tab cells ensure identical horizontal padding and even gaps.
+   Labels may wrap within their own cell rather than shifting neighbouring tabs. */
+.copilot-panel > .copilot-tabs,
+.copilot-tabs {
+  display: grid !important;
+  grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+  align-items: stretch !important;
+  justify-content: stretch !important;
+  gap: 0 !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  min-height: 52px !important;
+  height: auto !important;
+  padding: 0 8px !important;
+  overflow: hidden !important;
+  white-space: normal !important;
+}
+.copilot-panel > .copilot-tabs > button,
+.copilot-tabs > button,
+.copilot-panel > .copilot-tabs > button.selected,
+.copilot-tabs > button.selected {
+  display: flex !important;
+  flex: none !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  min-height: 52px !important;
+  height: auto !important;
+  align-items: center !important;
+  justify-content: center !important;
+  margin: 0 !important;
+  padding: 7px 4px 9px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  font-size: clamp(9px, .72vw, 11px) !important;
+  font-weight: 700 !important;
+  line-height: 1.22 !important;
+  letter-spacing: 0 !important;
+  text-align: center !important;
+  white-space: normal !important;
+  overflow-wrap: normal !important;
+  word-break: normal !important;
+  text-wrap: balance;
+}
+.copilot-panel > .copilot-tabs > button.selected::after,
+.copilot-tabs > button.selected::after {
+  right: 12px !important;
+  bottom: 0 !important;
+  left: 12px !important;
+  height: 2px !important;
+}
+@media (max-width: 720px) {
+  .copilot-panel > .copilot-tabs,
+  .copilot-tabs {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    min-height: 48px !important;
+  }
+  .copilot-panel > .copilot-tabs > button,
+  .copilot-tabs > button {
+    min-height: 48px !important;
+    font-size: 10px !important;
+  }
+}
+
+/* Focus treatment for the theme selector; mouse selection blurs the control. */
+.theme-control:focus-within {
+  border-color: #e4e8f0 !important;
+  box-shadow: none !important;
+}
+.theme-select {
+  outline: none !important;
+  box-shadow: none !important;
+}
+.theme-select:focus:not(:focus-visible) {
+  outline: none !important;
+  box-shadow: none !important;
+}
+.theme-select:focus-visible {
+  outline: 2px solid rgba(161, 126, 220, .72) !important;
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* Summary rows behave like navigation, not selected text blocks. A mouse click
+   must not leave a tinted rectangle behind; keyboard focus remains visible. */
+.overview-mini-item,
+.overview-highlight-row {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Ask Contexa welcome/empty state and suggestion chips retain readable contrast. */
+
+/* Keep the Load older action outside the list scroller so it remains reachable. */
+.sidebar-load-older {
+  flex: 0 0 auto;
+  width: calc(100% - 4px);
+  margin: 7px 2px 2px;
+  min-height: 34px;
+}
+
+
+/* History list and control layout are shared by Light and Dark themes. */
+/* The control never gets a persistent purple wrapper border after selection. */
+.theme-control:focus-within {
+  border-color: #e4e8f0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+.theme-select:focus,
+.theme-select:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* Legibility and restrained accent colours. */
+
+/* Metric icon tiles retain their own soft colour identities without looking washed out. */
+
+/* Decision/action surfaces stay distinguishable, but lighter than the previous variants. */
+
+/* Transcripts use a more saturated violet rather than pale lavender. */
+
+/* Summary navigation: no filled selection rectangle; hover is expressed by the text itself. */
+
+/* Chat shell follows the slate theme, without any white textarea or footer. */
+
+/* Dark welcome screen uses the same calm slate, not blue/navy or aubergine. */
+
+/* History area: fixed action footer beneath the independently scrolling rows. */
+.sidebar-history-region {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 120px;
+  max-height: 40vh;
+  margin-top: 7px;
+  overflow: hidden;
+}
+.sidebar-history-region .sidebar-meetings-list {
+  flex: 1 1 auto;
+  min-height: 70px;
+  max-height: none;
+  margin-top: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.sidebar-history-region .sidebar-load-older {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 36px;
+  margin: 7px 0 1px;
+  padding: 7px 9px;
+  border: 1px solid #46535e;
+  border-radius: 8px;
+  color: #d7d0f6;
+  background: #2a3540;
+  font: 650 11.5px/1.3 "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+.sidebar-history-region .sidebar-load-older:hover:not(.is-loading) {
+  color: #f5f1ff;
+  background: #35414c;
+  border-color: #8b80c2;
+}
+.sidebar-history-region .sidebar-load-older.is-loading {
+  color: #c3ccd4;
+  background: #29343e;
+  cursor: progress;
+}
+.sidebar-history-region .sidebar-load-older:focus,
+.sidebar-history-region .sidebar-load-older:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+@media (max-width: 720px) {
+  .sidebar-history-region { display: none; }
+}
+
+/* Keyboard users retain a clear focus cue; after selecting a theme, the select blurs. */
+.theme-control:has(.theme-select:focus-visible) {
+  outline: 2px solid rgba(112, 101, 185, .55);
+  outline-offset: 2px;
+}
+
+/* The final dark palette is defined in one canonical block at the end of this file. */
+.theme-control:focus-within,
+.theme-control:has(.theme-select:focus-visible) {
+  outline: none !important;
+  box-shadow: none !important;
+  border-color: var(--line) !important;
+}
+.theme-select:focus,
+.theme-select:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* Pagination controls clearly distinguish loading, remaining, and exhausted history. */
+.sidebar-history-region .sidebar-load-older {
+  border-color: #d7deea !important;
+  color: #50617a !important;
+  background: #f5f7fb !important;
+  cursor: pointer;
+}
+.sidebar-history-region .sidebar-load-older:hover:not(:disabled) {
+  color: #334c70 !important;
+  background: #edf2f8 !important;
+  border-color: #bdcadc !important;
+}
+.sidebar-history-region .sidebar-load-older:disabled,
+.sidebar-history-region .sidebar-load-older.is-complete {
+  color: #8994a4 !important;
+  background: #eef1f5 !important;
+  border-color: #dfe4eb !important;
+  cursor: default !important;
+  opacity: .82;
+  box-shadow: none !important;
+}
+.sidebar-history-region .sidebar-load-older.is-loading:disabled {
+  cursor: progress !important;
+  opacity: .9;
+}
+/* ------------------------------------------------------------------
+   Contexa dark theme — unified soft slate-blue. This is the only dark-theme
+   rule block; Light/System-light base styling remains above it.
+   ------------------------------------------------------------------ */
+/* Workspace surfaces share one calm slate-blue family. */
+
+/* Every overview card uses a consistent slate surface in Dark mode. */
+
+/* Metric glyphs use muted, coordinated blue/lavender tiles. */
+/* Typography and secondary labels. */
+/* Summary rows stay transparent at rest; only the text responds to hover.
+   Keyboard focus still receives a visible, restrained outline. */
+/* Meeting Context panel and its seven evenly sized tabs. */
+/* Transcript contrast: brand violet is clearer without glowing neon. */
+/* Chat welcome, messages, evidence and composer. */
+/* Capture and diagnostics surfaces are integrated, not bright white strips. */
+/* Memory labels remain semantic but use cool, restrained tints. */
+/* Sidebar history and capture panel. */
+/* Welcome screen: a restrained blue-slate gradient, not a saturated navy
+   spotlight. Keep the brand mark and button's violet-blue identity. */
+/* No lingering mouse-focus ring on the theme selector; keyboard focus remains visible. */
+/* ------------------------------------------------------------------
+   CONTEXA DARK THEME — SOFT SLATE BLUE
+   A desaturated blue-slate palette for long sessions. All workspace
+   cards share the same cool surface family; purple remains a restrained
+   brand accent rather than a competing panel colour.
+   ------------------------------------------------------------------ */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #eef2f7;
+  --ink-soft: #ced8e4;
+  --muted: #b8c6d5;
+  --muted-2: #96a7ba;
+  --line: #394d65;
+  --surface: #26364a;
+  --canvas: #1a2635;
+  --navy: #172432;
+  --navy-2: #223448;
+  --primary: #a196f2;
+  --primary-dark: #897fdf;
+  --primary-soft: #323e5d;
+  --teal-soft: #2d4654;
+  --green-soft: #2d4654;
+  --amber-soft: #474452;
+  --red-soft: #463b4a;
+  --shadow: 0 10px 26px rgba(7, 13, 20, .16), 0 2px 6px rgba(7, 13, 20, .08);
+}
+html[data-theme="dark"],
+html[data-theme="dark"] body,
+html[data-theme="dark"] #root {
+  color: #eef2f7 !important;
+  background: #1a2635 !important;
+}
+html[data-theme="dark"] .app-shell,
+html[data-theme="dark"] .main-area {
+  color: #eef2f7 !important;
+  background: #1a2635 !important;
+}
+html[data-theme="dark"] .sidebar {
+  color: #e0e8f1 !important;
+  background: linear-gradient(180deg, #1a2737 0%, #1f2d3d 100%) !important;
+  border-right-color: #354a63 !important;
+}
+html[data-theme="dark"] .topbar {
+  background: #1f2d3d !important;
+  border-bottom-color: #354a63 !important;
+  box-shadow: none !important;
+}
+html[data-theme="dark"] .theme-control,
+html[data-theme="dark"] .connection-pill,
+html[data-theme="dark"] .environment-tag {
+  color: #e3eaf2 !important;
+  background: #26364a !important;
+  border-color: #415670 !important;
+  box-shadow: none !important;
+}
+html[data-theme="dark"] .theme-control:focus-within:not(:has(.theme-select:focus-visible)) {
+  outline: none !important;
+  box-shadow: none !important;
+  border-color: #415670 !important;
+}
+html[data-theme="dark"] .theme-select,
+html[data-theme="dark"] .theme-select option {
+  color: #edf1f5 !important;
+  background: #26364a !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+html[data-theme="dark"] .theme-select:focus:not(:focus-visible) {
+  outline: none !important;
+  box-shadow: none !important;
+}
+html[data-theme="dark"] .theme-select:focus-visible {
+  outline: 2px solid rgba(161, 150, 242, .58) !important;
+  outline-offset: 2px;
+}
+/* General panels and cards. */
+html[data-theme="dark"] .surface-card,
+html[data-theme="dark"] .meeting-overview,
+html[data-theme="dark"] .overview-card,
+html[data-theme="dark"] .overview-metric,
+html[data-theme="dark"] .copilot-panel,
+html[data-theme="dark"] .memory-item-card,
+html[data-theme="dark"] .manual-capture-details,
+html[data-theme="dark"] .capture-status,
+html[data-theme="dark"] .recovery-answer-card,
+html[data-theme="dark"] .chat-welcome,
+html[data-theme="dark"] .chat-composer,
+html[data-theme="dark"] .chat-message,
+html[data-theme="dark"] .session-manager {
+  color: #edf2f7 !important;
+  background: #26364a !important;
+  border-color: #40556f !important;
+  box-shadow: 0 5px 16px rgba(7, 13, 20, .10) !important;
+}
+html[data-theme="dark"] .overview-metric {
+  background: #2b3d52 !important;
+  border-color: #4b627b !important;
+  box-shadow: 0 2px 8px rgba(7, 13, 20, .09) !important;
+}
+html[data-theme="dark"] .overview-highlights-card,
+html[data-theme="dark"] .overview-card-wide,
+html[data-theme="dark"] .overview-open-questions {
+  color: #edf2f7 !important;
+  background: #233449 !important;
+  border-color: #3c516b !important;
+}
+/* Decisions, Action Items and Topics stay blue/slate. Their labels and
+   count chips carry the hierarchy; there are no green, amber or plum fills. */
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card,
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card:nth-child(n),
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-card-wide {
+  color: #edf2f7 !important;
+  background: #26384d !important;
+  border: 1px solid #40556f !important;
+  box-shadow: 0 4px 12px rgba(7, 13, 20, .10) !important;
+}
+html[data-theme="dark"] .overview-list-card--decision .overview-card-heading h3,
+html[data-theme="dark"] .overview-list-card--action .overview-card-heading h3,
+html[data-theme="dark"] .overview-list-card.overview-card-wide .overview-card-heading h3 {
+  color: #dce5ee !important;
+}
+html[data-theme="dark"] .overview-list-card .overview-count {
+  color: #e7edf4 !important;
+  background: #394f69 !important;
+  border-color: #536b87 !important;
+}
+html[data-theme="dark"] .overview-list-card .overview-mini-item {
+  border-top-color: #3c516b !important;
+}
+html[data-theme="dark"] .overview-list-card .overview-mini-title {
+  color: #e9eff5 !important;
+}
+html[data-theme="dark"] .overview-list-card .overview-mini-meta {
+  color: #b4c1d0 !important;
+}
+/* Metric icon tiles: richer cool tones, never washed-out white. */
+html[data-theme="dark"] .metric-icon-duration {
+  color: #d2ccfb !important;
+  background: #45416e !important;
+}
+html[data-theme="dark"] .metric-icon-speakers {
+  color: #d9e7f2 !important;
+  background: #39546e !important;
+}
+html[data-theme="dark"] .metric-icon-transcript {
+  color: #cce6eb !important;
+  background: #315a68 !important;
+}
+html[data-theme="dark"] .metric-icon-memory {
+  color: #d8d4f1 !important;
+  background: #484765 !important;
+}
+html[data-theme="dark"] .overview-metric-copy > span { color: #bfccda !important; }
+html[data-theme="dark"] .overview-metric-copy > strong { color: #f0f3f6 !important; }
+/* Primary and secondary typography. */
+html[data-theme="dark"] .meeting-heading h1,
+html[data-theme="dark"] .overview-section-heading h2,
+html[data-theme="dark"] .overview-card-heading h3,
+html[data-theme="dark"] .overview-metric-copy > strong,
+html[data-theme="dark"] .copilot-title h2,
+html[data-theme="dark"] .content-heading h3,
+html[data-theme="dark"] .memory-item-card h4,
+html[data-theme="dark"] .manual-capture-details > summary strong,
+html[data-theme="dark"] .chat-welcome h4,
+html[data-theme="dark"] .chat-welcome strong {
+  color: #f0f3f6 !important;
+}
+html[data-theme="dark"] .meeting-subtitle,
+html[data-theme="dark"] .overview-card-heading p,
+html[data-theme="dark"] .overview-highlight-copy > span,
+html[data-theme="dark"] .overview-mini-title,
+html[data-theme="dark"] .overview-mini-meta,
+html[data-theme="dark"] .overview-no-data,
+html[data-theme="dark"] .overview-empty-state p,
+html[data-theme="dark"] .copilot-title p,
+html[data-theme="dark"] .content-heading p,
+html[data-theme="dark"] .memory-item-card > p,
+html[data-theme="dark"] .memory-status-line,
+html[data-theme="dark"] .memory-evidence-footer,
+html[data-theme="dark"] .transcript-segment-body p,
+html[data-theme="dark"] .transcript-segment p,
+html[data-theme="dark"] .interim-transcript p,
+html[data-theme="dark"] .chat-message > p,
+html[data-theme="dark"] .chat-broader-context p,
+html[data-theme="dark"] .recovery-answer-card > p,
+html[data-theme="dark"] .recovery-intro p,
+html[data-theme="dark"] .capture-status p,
+html[data-theme="dark"] .connection-feedback {
+  color: #c8d4e1 !important;
+}
+html[data-theme="dark"] .sidebar-label,
+html[data-theme="dark"] .sidebar-section-label,
+html[data-theme="dark"] .sidebar-meeting-meta,
+html[data-theme="dark"] .sidebar-empty-history,
+html[data-theme="dark"] .overview-highlight-time,
+html[data-theme="dark"] .chat-composer-footer,
+html[data-theme="dark"] .chat-retrieval-mode,
+html[data-theme="dark"] .word-timing-list small,
+html[data-theme="dark"] .capture-card-footer {
+  color: #9eabb8 !important;
+}
+/* Summary rows: transparent at rest, text-only hover, accessible keyboard focus. */
+html[data-theme="dark"] .overview-mini-item,
+html[data-theme="dark"] .overview-highlight-row {
+  color: #e8eef5 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  transition: color .14s ease !important;
+}
+html[data-theme="dark"] .overview-mini-item:hover,
+html[data-theme="dark"] .overview-mini-item:active,
+html[data-theme="dark"] .overview-mini-item:focus:not(:focus-visible),
+html[data-theme="dark"] .overview-highlight-row:hover,
+html[data-theme="dark"] .overview-highlight-row:active,
+html[data-theme="dark"] .overview-highlight-row:focus:not(:focus-visible) {
+  color: #f7f9fc !important;
+  background: transparent !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+html[data-theme="dark"] .overview-mini-item:hover .overview-mini-title,
+html[data-theme="dark"] .overview-highlight-row:hover .overview-highlight-copy strong {
+  color: #b9b2f1 !important;
+}
+html[data-theme="dark"] .overview-mini-item:focus-visible,
+html[data-theme="dark"] .overview-highlight-row:focus-visible {
+  outline: 2px solid rgba(164, 157, 232, .60) !important;
+  outline-offset: 2px;
+}
+html[data-theme="dark"] .overview-mini-item,
+html[data-theme="dark"] .overview-highlight-row {
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* Meeting Context panel and evenly spaced navigation tabs. */
+html[data-theme="dark"] .copilot-heading,
+html[data-theme="dark"] .copilot-tabs {
+  color: #eef3f8 !important;
+  background: #26384c !important;
+  border-color: #3c536e !important;
+}
+html[data-theme="dark"] .copilot-tabs button { color: #b8c6d5 !important; }
+html[data-theme="dark"] .copilot-tabs button:hover,
+html[data-theme="dark"] .copilot-tabs button.selected { color: #b2aaf0 !important; }
+html[data-theme="dark"] .copilot-tabs button.selected::after {
+  background: linear-gradient(90deg, #aaa2ea, #8d91c7) !important;
+}
+html[data-theme="dark"] .copilot-content,
+html[data-theme="dark"] .tab-content,
+html[data-theme="dark"] .chat-tab-content {
+  color: #e3eaf2 !important;
+  background: transparent !important;
+}
+/* Transcript labels are clear brand violet, not pale grey-lavender. */
+html[data-theme="dark"] .transcript-segment,
+html[data-theme="dark"] .transcript-segment-body,
+html[data-theme="dark"] .interim-transcript {
+  border-bottom-color: #394d65 !important;
+}
+html[data-theme="dark"] .transcript-segment > time,
+html[data-theme="dark"] .transcript-segment time,
+html[data-theme="dark"] .memory-card-top time,
+html[data-theme="dark"] .word-timing-list small {
+  color: #9eabb8 !important;
+}
+html[data-theme="dark"] .transcript-speaker {
+  color: #afa7f1 !important;
+}
+html[data-theme="dark"] .transcript-segment-focused {
+  background: #2a3c53 !important;
+  outline: 1px solid rgba(161, 150, 242, .30) !important;
+  box-shadow: 0 4px 14px rgba(7, 13, 20, .12) !important;
+}
+html[data-theme="dark"] .word-timing-list > span,
+html[data-theme="dark"] .memory-item-card blockquote {
+  color: #cbd4dd !important;
+  background: #2b3d52 !important;
+  border-color: #4b627b !important;
+}
+html[data-theme="dark"] .memory-item-card blockquote { border-left-color: #9a91ec !important; }
+/* Ask Contexa: consistent welcome, message, evidence and composer surfaces. */
+html[data-theme="dark"] .chat-welcome {
+  color: #edf1f5 !important;
+  background: linear-gradient(145deg, #2b3d52 0%, #26364a 100%) !important;
+  border-color: #4a5865 !important;
+}
+html[data-theme="dark"] .chat-welcome h4,
+html[data-theme="dark"] .chat-welcome strong { color: #f0f3f6 !important; }
+html[data-theme="dark"] .chat-welcome > p { color: #c4ced8 !important; }
+html[data-theme="dark"] .chat-welcome-icon,
+html[data-theme="dark"] .manual-summary-icon {
+  color: #e4e1ff !important;
+  background: #3d4169 !important;
+  border-color: #59628b !important;
+}
+html[data-theme="dark"] .chat-message {
+  color: #eef3f8 !important;
+  background: #293b50 !important;
+  border-color: #40556f !important;
+}
+html[data-theme="dark"] .chat-user {
+  background: #293a56 !important;
+  border-color: #465a78 !important;
+}
+html[data-theme="dark"] .chat-message-label { color: #b3abf0 !important; }
+html[data-theme="dark"] .chat-message > p,
+html[data-theme="dark"] .chat-broader-context p { color: #c8d4e0 !important; }
+html[data-theme="dark"] .chat-composer {
+  color: #e7edf4 !important;
+  background: #202f42 !important;
+  border-top-color: #3c536e !important;
+  box-shadow: 0 -5px 16px rgba(7, 13, 20, .12) !important;
+}
+html[data-theme="dark"] .chat-input-row {
+  background: #293b50 !important;
+  border-color: #40556f !important;
+  box-shadow: none !important;
+}
+html[data-theme="dark"] .chat-input-row:focus-within {
+  background: #2b3d52 !important;
+  border-color: #8178d5 !important;
+  box-shadow: 0 0 0 1px rgba(161, 150, 242, .13) !important;
+}
+html[data-theme="dark"] .chat-input-row textarea {
+  color: #edf1f5 !important;
+  background: transparent !important;
+}
+html[data-theme="dark"] .chat-input-row textarea::placeholder,
+html[data-theme="dark"] textarea::placeholder,
+html[data-theme="dark"] input::placeholder { color: #9eabb8 !important; }
+html[data-theme="dark"] .chat-input-row button {
+  color: #fff !important;
+  background: #695fd0 !important;
+}
+html[data-theme="dark"] .chat-input-row button:hover:not(:disabled) { background: #7b73dd !important; }
+html[data-theme="dark"] .chat-scope-row button,
+html[data-theme="dark"] .chat-suggestions button,
+html[data-theme="dark"] .chat-evidence button,
+html[data-theme="dark"] .chat-external-source,
+html[data-theme="dark"] .chat-broader-context,
+html[data-theme="dark"] .chat-retrieval-mode,
+html[data-theme="dark"] .memory-feedback,
+html[data-theme="dark"] .connection-feedback {
+  color: #dfe8f2 !important;
+  background: #2a3c51 !important;
+  border-color: #4a5865 !important;
+}
+html[data-theme="dark"] .chat-scope-row button.active {
+  color: #f0edff !important;
+  background: #35465f !important;
+  border-color: #8178d5 !important;
+}
+html[data-theme="dark"] .chat-suggestions button:hover,
+html[data-theme="dark"] .chat-evidence button:hover,
+html[data-theme="dark"] .chat-external-source:hover {
+  color: #fff !important;
+  background: #35424f !important;
+  border-color: #8178d5 !important;
+}
+html[data-theme="dark"] .chat-evidence q,
+html[data-theme="dark"] .chat-external-source small { color: #c4ced8 !important; }
+html[data-theme="dark"] .chat-retrieval-mode { color: #b8c6d5 !important; }
+/* Audio diagnostics and capture controls are native slate panels. */
+html[data-theme="dark"] .manual-capture-details,
+html[data-theme="dark"] .transcription-diagnostics-details,
+html[data-theme="dark"] .capture-diagnostics-details {
+  color: #e8eff6 !important;
+  background: #26364a !important;
+  border-color: #40556f !important;
+}
+html[data-theme="dark"] .manual-capture-details > summary strong { color: #edf1f5 !important; }
+html[data-theme="dark"] .manual-capture-details > summary small,
+html[data-theme="dark"] .transcription-diagnostics-details > summary,
+html[data-theme="dark"] .transcription-diagnostics-details > p,
+html[data-theme="dark"] .capture-diagnostics-details,
+html[data-theme="dark"] .capture-diagnostics-details > summary { color: #bac5cf !important; }
+html[data-theme="dark"] .manual-capture-details[open] > summary { border-bottom-color: #3c516b !important; }
+html[data-theme="dark"] .optional-label,
+html[data-theme="dark"] .preview-tag,
+html[data-theme="dark"] .memory-type-tag,
+html[data-theme="dark"] .memory-entity-list span,
+html[data-theme="dark"] .memory-related-chip,
+html[data-theme="dark"] .overview-source-pill,
+html[data-theme="dark"] .type-decision,
+html[data-theme="dark"] .type-action_item,
+html[data-theme="dark"] .type-topic,
+html[data-theme="dark"] .type-fact,
+html[data-theme="dark"] .type-proposal,
+html[data-theme="dark"] .type-question,
+html[data-theme="dark"] .type-open_question {
+  color: #d1dbe6 !important;
+  background: #30445a !important;
+  border-color: #4a5865 !important;
+}
+html[data-theme="dark"] .capture-status.is-active,
+html[data-theme="dark"] .interim-transcript,
+html[data-theme="dark"] .transcript-persistence-note {
+  background: #2b4855 !important;
+  border-color: #466d79 !important;
+}
+html[data-theme="dark"] .capture-status.is-pending,
+html[data-theme="dark"] .transcription-setup-notice {
+  background: #3a4658 !important;
+  border-color: #536479 !important;
+}
+html[data-theme="dark"] .transcription-setup-notice strong,
+html[data-theme="dark"] .transcription-setup-notice p,
+html[data-theme="dark"] .transcription-setup-notice code { color: #dce4ed !important; }
+html[data-theme="dark"] .memory-lifecycle-details,
+html[data-theme="dark"] .memory-lifecycle-details summary,
+html[data-theme="dark"] .memory-lifecycle-event strong { color: #c4d0dc !important; }
+html[data-theme="dark"] .memory-lifecycle-event { border-bottom-color: #3c516b !important; }
+/* Sidebar navigation, meeting history and capture status. */
+html[data-theme="dark"] .nav-item { color: #bfccd9 !important; }
+html[data-theme="dark"] .nav-item:hover { color: #f1f4f7 !important; background: rgba(167, 184, 202, .08) !important; }
+html[data-theme="dark"] .nav-item.active {
+  color: #f1f4f7 !important;
+  background: linear-gradient(90deg, rgba(111, 124, 157, .25), rgba(111, 124, 157, .13)) !important;
+  border-color: rgba(145, 162, 185, .22) !important;
+}
+html[data-theme="dark"] .nav-item.active .nav-icon { color: #c8c5f4 !important; }
+html[data-theme="dark"] .nav-count {
+  color: #e3eaf2 !important;
+  background: #304358 !important;
+  border-color: #475c71 !important;
+}
+html[data-theme="dark"] .sidebar-new-meeting {
+  color: #e9eff5 !important;
+  background: #293b50 !important;
+  border-color: #415670 !important;
+}
+html[data-theme="dark"] .sidebar-new-meeting:hover {
+  background: #35424f !important;
+  border-color: #596f86 !important;
+}
+html[data-theme="dark"] .sidebar-meeting-item { color: #cbd4dd !important; }
+html[data-theme="dark"] .sidebar-meeting-item:hover { background: rgba(167, 184, 202, .07) !important; }
+html[data-theme="dark"] .sidebar-meeting-item.selected {
+  color: #f0f3f6 !important;
+  background: linear-gradient(100deg, #2b3d52, #26364a) !important;
+  border-color: #485e75 !important;
+}
+html[data-theme="dark"] .sidebar-capture-card {
+  color: #edf2f7 !important;
+  background: linear-gradient(145deg, #293b50, #253548) !important;
+  border-color: #415670 !important;
+}
+html[data-theme="dark"] .sidebar-capture-card > strong { color: #f0f3f6 !important; }
+html[data-theme="dark"] .sidebar-capture-card > p,
+html[data-theme="dark"] .capture-card-topline,
+html[data-theme="dark"] .capture-card-footer { color: #bac5cf !important; }
+html[data-theme="dark"] .sidebar-history-region .sidebar-load-older {
+  color: #e3eaf2 !important;
+  background: #2b3d52 !important;
+  border-color: #4a5865 !important;
+}
+html[data-theme="dark"] .sidebar-history-region .sidebar-load-older:hover:not(:disabled) {
+  color: #fff !important;
+  background: #354b62 !important;
+  border-color: #607891 !important;
+}
+html[data-theme="dark"] .sidebar-history-region .sidebar-load-older:disabled,
+html[data-theme="dark"] .sidebar-history-region .sidebar-load-older.is-complete {
+  color: #9aaabb !important;
+  background: #223246 !important;
+  border-color: #384d63 !important;
+  cursor: default !important;
+  opacity: .82;
+}
+html[data-theme="dark"] .sidebar-history-region .sidebar-load-older.is-loading:disabled {
+  cursor: progress !important;
+  opacity: .92;
+}
+/* Welcome screen matches the same slate-blue palette without a spotlight. */
+html[data-theme="dark"] .welcome-screen {
+  color: #f0f3f8 !important;
+  background:
+    radial-gradient(ellipse 68% 58% at 50% 36%, rgba(102, 103, 169, .13) 0%, rgba(102, 103, 169, 0) 72%),
+    radial-gradient(ellipse at 100% 100%, rgba(65, 111, 145, .09) 0%, transparent 48%),
+    linear-gradient(135deg, #182535 0%, #223246 54%, #192735 100%) !important;
+}
+html[data-theme="dark"] .welcome-brand { color: #edf1f5 !important; }
+html[data-theme="dark"] .welcome-background-orb-one { opacity: .10 !important; }
+html[data-theme="dark"] .welcome-background-orb-two { opacity: .08 !important; }
+html[data-theme="dark"] .welcome-orbit { border-color: rgba(173, 188, 202, .12) !important; }
+html[data-theme="dark"] .welcome-spark-one { background: #aaa1f0 !important; }
+html[data-theme="dark"] .welcome-spark-two { background: #83b1bd !important; }
+html[data-theme="dark"] .welcome-content h1 { color: #f1f4f7 !important; }
+html[data-theme="dark"] .welcome-content h1 span { color: #b8b0f4 !important; }
+html[data-theme="dark"] .welcome-eyebrow { color: #c0ccd9 !important; }
+html[data-theme="dark"] .welcome-description { color: #ccd7e2 !important; }
+html[data-theme="dark"] .welcome-footnote,
+html[data-theme="dark"] .welcome-footer { color: #a7b6c6 !important; }
+html[data-theme="dark"] .welcome-footer-dot { background: #8eb5c5 !important; box-shadow: 0 0 0 4px rgba(145, 170, 189, .10) !important; }
+html[data-theme="dark"] .welcome-start-button {
+  color: #fff !important;
+  background: linear-gradient(105deg, #756be0 0%, #655fc9 55%, #477f96 100%) !important;
+  box-shadow: 0 8px 18px rgba(7, 13, 20, .22), inset 0 1px 0 rgba(255,255,255,.14) !important;
+}
+html[data-theme="dark"] .welcome-start-button:hover {
+  background: linear-gradient(105deg, #8579ea 0%, #7773dc 55%, #5a91a8 100%) !important;
+}
+
+/* ------------------------------------------------------------------
+   CONtexa final appearance refinement (2026-12-26)
+   - custom theme popover: no native Windows select menu
+   - graphite-leaning slate blue dark surfaces with readable secondary text
+   - preserve semantic green Decisions / amber Action Items surfaces
+   - softened memory dividers and buttons
+   - gentle ambient gradients in both Light and Dark modes
+   ------------------------------------------------------------------ */
+
+/* A custom theme picker avoids the platform-native select popup. */
+.theme-picker {
+  position: relative;
+  z-index: 80;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+.theme-trigger {
+  display: inline-flex;
+  min-width: 124px;
+  min-height: 36px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 11px;
+  border: 1px solid #d8dfeb;
+  border-radius: 10px;
+  color: #34435d;
+  background: linear-gradient(145deg, rgba(255,255,255,.96), rgba(244,247,252,.94));
+  box-shadow: 0 1px 2px rgba(27,39,62,.045), inset 0 1px 0 rgba(255,255,255,.9);
+  cursor: pointer;
+  transition: border-color .16s ease, background .16s ease, box-shadow .16s ease;
+}
+.theme-trigger:hover {
+  border-color: #b9c5d8;
+  background: linear-gradient(145deg, #fff, #f0f4fb);
+}
+.theme-trigger:focus { outline: none; }
+.theme-trigger:focus-visible {
+  outline: 2px solid rgba(111, 102, 218, .52);
+  outline-offset: 2px;
+}
+.theme-picker-icon { color: #65748c; font-size: 16px; line-height: 1; }
+.theme-picker-label { flex: 1; color: inherit; font-size: 11px; font-weight: 750; text-align: left; }
+.theme-picker-chevron { flex: 0 0 auto; color: #8794a8; transition: transform .16s ease; }
+.theme-picker.is-open .theme-picker-chevron { transform: rotate(180deg); }
+.theme-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 120;
+  width: 218px;
+  padding: 7px;
+  border: 1px solid #dce3ed;
+  border-radius: 12px;
+  background: linear-gradient(155deg, #ffffff 0%, #f7f9fd 100%);
+  box-shadow: 0 16px 38px rgba(24, 37, 61, .18), 0 3px 9px rgba(24, 37, 61, .08);
+  animation: theme-menu-enter .14s ease-out;
+}
+.theme-menu-caption {
+  display: block;
+  padding: 6px 9px 7px;
+  color: #8996aa;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1.1px;
+}
+.theme-menu-option {
+  display: flex;
+  width: 100%;
+  min-height: 48px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: #33445e;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: color .14s ease, background .14s ease, border-color .14s ease;
+}
+.theme-menu-option:hover { background: #edf2fa; color: #263b58; }
+.theme-menu-option:focus { outline: none; }
+.theme-menu-option:focus-visible { outline: 2px solid rgba(111, 102, 218, .52); outline-offset: -2px; }
+.theme-menu-option.is-selected {
+  color: #373d78;
+  background: linear-gradient(100deg, #eeedff 0%, #edf3fb 100%);
+  border-color: #dddef7;
+}
+.theme-menu-option-copy { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.theme-menu-option-copy strong { color: inherit; font-size: 11.5px; font-weight: 800; }
+.theme-menu-option-copy small { color: #8290a5; font-size: 9.5px; line-height: 1.35; }
+.theme-menu-check { width: 18px; color: #655bd0; font-size: 14px; font-weight: 900; text-align: center; }
+@keyframes theme-menu-enter { from { opacity: 0; transform: translateY(-4px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+.topbar, .welcome-topbar { overflow: visible; }
+
+/* Light mode keeps the original light UI, but gives the canvas a little depth. */
+html[data-theme="light"] body,
+html[data-theme="light"] #root {
+  background: linear-gradient(135deg, #f3f6fc 0%, #f8f9fd 48%, #eef3fa 100%);
+}
+html[data-theme="light"] .app-shell,
+html[data-theme="light"] .main-area {
+  background:
+    radial-gradient(ellipse 58% 48% at 92% 5%, rgba(124, 143, 205, .075), transparent 72%),
+    linear-gradient(135deg, #f5f7fc 0%, #f8f9fd 52%, #f0f4fa 100%);
+}
+html[data-theme="light"] .welcome-screen {
+  background:
+    radial-gradient(ellipse 60% 58% at 50% 38%, rgba(125, 117, 230, .105) 0%, rgba(125, 117, 230, 0) 72%),
+    radial-gradient(ellipse 42% 48% at 5% 100%, rgba(105, 169, 195, .12) 0%, rgba(105, 169, 195, 0) 72%),
+    linear-gradient(135deg, #f4f6fc 0%, #fafaff 52%, #edf3f9 100%);
+}
+html[data-theme="light"] .memory-toolbar {
+  border-top-color: #dfe5ef;
+  border-bottom-color: #dfe5ef;
+}
+html[data-theme="light"] .memory-toolbar .outline-button {
+  color: #4b5575;
+  background: linear-gradient(145deg, #fbfcff, #f0f3fb);
+  border-color: #d9dfec;
+  box-shadow: 0 1px 2px rgba(29, 43, 67, .04);
+}
+html[data-theme="light"] .memory-toolbar .outline-button:hover:not(:disabled) {
+  background: linear-gradient(145deg, #ffffff, #e9edfb);
+  border-color: #c6cbea;
+}
+
+/* Dark mode: deepen the slate/graphite base without losing the blue identity. */
+html[data-theme="dark"] {
+  --ink: #f0f4f9;
+  --ink-soft: #d6e0eb;
+  --muted: #c2cedb;
+  --muted-2: #aab9c9;
+  --line: #3b4b60;
+  --surface: #202d3d;
+  --canvas: #141d29;
+  --navy: #172331;
+  --navy-2: #1c2b3b;
+  --primary: #aaa0ff;
+  --primary-dark: #9389ed;
+  --primary-soft: #343b5b;
+  --shadow: 0 12px 28px rgba(3, 8, 15, .22), 0 2px 7px rgba(3, 8, 15, .12);
+}
+html[data-theme="dark"],
+html[data-theme="dark"] body,
+html[data-theme="dark"] #root {
+  color: #eef3f8 !important;
+  background: linear-gradient(135deg, #141d29 0%, #182636 55%, #141f2c 100%) !important;
+}
+html[data-theme="dark"] .app-shell,
+html[data-theme="dark"] .main-area {
+  color: #eef3f8 !important;
+  background:
+    radial-gradient(ellipse 54% 58% at 92% 0%, rgba(91, 111, 151, .09), transparent 70%),
+    linear-gradient(135deg, #141d29 0%, #1a2736 55%, #151f2b 100%) !important;
+}
+html[data-theme="dark"] .sidebar {
+  color: #edf2f7 !important;
+  background: linear-gradient(180deg, #172330 0%, #1a2735 100%) !important;
+  border-right-color: #344457 !important;
+}
+html[data-theme="dark"] .topbar {
+  background: linear-gradient(100deg, #182532 0%, #1c2a39 100%) !important;
+  border-bottom-color: #34465a !important;
+  box-shadow: 0 1px 0 rgba(255,255,255,.018) !important;
+}
+html[data-theme="dark"] .theme-trigger {
+  color: #e7edf5 !important;
+  background: linear-gradient(145deg, #26364a 0%, #202f40 100%) !important;
+  border-color: #465a70 !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 2px 5px rgba(0,0,0,.12) !important;
+}
+html[data-theme="dark"] .theme-trigger:hover,
+html[data-theme="dark"] .theme-picker.is-open .theme-trigger {
+  color: #f5f7fb !important;
+  background: linear-gradient(145deg, #2c3d52 0%, #26364a 100%) !important;
+  border-color: #65738c !important;
+}
+html[data-theme="dark"] .theme-trigger:focus-visible {
+  outline: 2px solid rgba(169, 160, 255, .62) !important;
+  outline-offset: 2px;
+}
+html[data-theme="dark"] .theme-picker-icon { color: #d2ccff !important; }
+html[data-theme="dark"] .theme-picker-chevron { color: #aebdce !important; }
+html[data-theme="dark"] .theme-menu {
+  background: linear-gradient(155deg, #243346 0%, #1c2a39 100%) !important;
+  border-color: #465a70 !important;
+  box-shadow: 0 18px 42px rgba(0,0,0,.42), 0 3px 10px rgba(0,0,0,.24) !important;
+}
+html[data-theme="dark"] .theme-menu-caption { color: #a6b5c5 !important; }
+html[data-theme="dark"] .theme-menu-option { color: #e7edf5 !important; }
+html[data-theme="dark"] .theme-menu-option:hover { color: #fff !important; background: #2d4056 !important; }
+html[data-theme="dark"] .theme-menu-option.is-selected {
+  color: #f2efff !important;
+  background: linear-gradient(100deg, #3a4165 0%, #2c4055 100%) !important;
+  border-color: #59658a !important;
+}
+html[data-theme="dark"] .theme-menu-option-copy strong { color: inherit !important; }
+html[data-theme="dark"] .theme-menu-option-copy small { color: #b6c4d2 !important; }
+html[data-theme="dark"] .theme-menu-check { color: #b7adff !important; }
+
+/* Shared panels have a restrained hierarchy: page < card < inset. */
+html[data-theme="dark"] .surface-card,
+html[data-theme="dark"] .meeting-overview,
+html[data-theme="dark"] .overview-card,
+html[data-theme="dark"] .copilot-panel,
+html[data-theme="dark"] .session-manager,
+html[data-theme="dark"] .manual-capture-details,
+html[data-theme="dark"] .capture-status,
+html[data-theme="dark"] .memory-item-card,
+html[data-theme="dark"] .chat-message,
+html[data-theme="dark"] .recovery-answer-card {
+  color: #eef3f8 !important;
+  background: linear-gradient(145deg, #202d3d 0%, #1d2a39 100%) !important;
+  border-color: #3e5065 !important;
+  box-shadow: 0 5px 16px rgba(3, 8, 15, .16) !important;
+}
+html[data-theme="dark"] .copilot-heading,
+html[data-theme="dark"] .copilot-tabs {
+  color: #edf2f8 !important;
+  background: linear-gradient(100deg, #202e3f 0%, #243448 100%) !important;
+  border-color: #3e5065 !important;
+}
+html[data-theme="dark"] .copilot-content,
+html[data-theme="dark"] .tab-content,
+html[data-theme="dark"] .chat-tab-content { color: #eaf0f6 !important; background: transparent !important; }
+html[data-theme="dark"] .overview-metric {
+  color: #eef3f8 !important;
+  background: linear-gradient(145deg, #26364a 0%, #223244 100%) !important;
+  border-color: #465a70 !important;
+  box-shadow: 0 3px 10px rgba(3,8,15,.12) !important;
+}
+html[data-theme="dark"] .overview-highlights-card,
+html[data-theme="dark"] .overview-card-wide,
+html[data-theme="dark"] .overview-open-questions {
+  color: #eef3f8 !important;
+  background: linear-gradient(145deg, #223246 0%, #202d3d 100%) !important;
+  border-color: #40536a !important;
+}
+
+/* Restore the reference's distinct semantic cards. */
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--decision {
+  color: #effaf4 !important;
+  background: linear-gradient(145deg, #294d43 0%, #263f3b 100%) !important;
+  border: 1px solid #527567 !important;
+  box-shadow: 0 5px 14px rgba(3,8,15,.18) !important;
+}
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--decision .overview-card-heading h3 { color: #c9f0dc !important; }
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--decision .overview-count {
+  color: #e7fbef !important; background: #3b6657 !important; border-color: #5c8975 !important;
+}
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--decision .overview-mini-title { color: #f3fcf6 !important; }
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--decision .overview-mini-meta { color: #d0e6d9 !important; }
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--decision .overview-mini-item { border-top-color: rgba(191, 230, 208, .24) !important; }
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--decision .overview-mini-item:hover .overview-mini-title { color: #d5f9e4 !important; }
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--action {
+  color: #fff7e8 !important;
+  background: linear-gradient(145deg, #51452f 0%, #443b2c 100%) !important;
+  border: 1px solid #786746 !important;
+  box-shadow: 0 5px 14px rgba(3,8,15,.18) !important;
+}
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--action .overview-card-heading h3 { color: #ffe2ad !important; }
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--action .overview-count {
+  color: #fff2d7 !important; background: #6b5837 !important; border-color: #90774b !important;
+}
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--action .overview-mini-title { color: #fff7e8 !important; }
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--action .overview-mini-meta { color: #ead8b2 !important; }
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--action .overview-mini-item { border-top-color: rgba(237, 215, 173, .24) !important; }
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card-wide,
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-card-wide:not(.overview-list-card--decision):not(.overview-list-card--action) {
+  color: #edf3f9 !important;
+  background: linear-gradient(145deg, #24364a 0%, #202f40 100%) !important;
+  border-color: #43566c !important;
+}
+html[data-theme="dark"] .overview-list-card .overview-count { color: #f0f3fb !important; background: #3b4d65 !important; border-color: #566982 !important; }
+html[data-theme="dark"] .overview-list-card:not(.overview-list-card--decision):not(.overview-list-card--action) .overview-mini-item { border-top-color: #405269 !important; }
+html[data-theme="dark"] .overview-list-card:not(.overview-list-card--decision):not(.overview-list-card--action) .overview-mini-title { color: #edf2f8 !important; }
+html[data-theme="dark"] .overview-list-card:not(.overview-list-card--decision):not(.overview-list-card--action) .overview-mini-meta { color: #bdc9d7 !important; }
+
+/* Improve readability for labels and status copy that had inherited muted-light colours. */
+html[data-theme="dark"] .meeting-heading h1,
+html[data-theme="dark"] .overview-section-heading h2,
+html[data-theme="dark"] .overview-card-heading h3,
+html[data-theme="dark"] .overview-metric-copy > strong,
+html[data-theme="dark"] .copilot-title h2,
+html[data-theme="dark"] .content-heading h3,
+html[data-theme="dark"] .memory-item-card h4,
+html[data-theme="dark"] .manual-capture-details > summary strong,
+html[data-theme="dark"] .chat-welcome h4,
+html[data-theme="dark"] .chat-welcome strong,
+html[data-theme="dark"] .overview-empty-state strong,
+html[data-theme="dark"] .transcript-empty strong,
+html[data-theme="dark"] .memory-toolbar strong { color: #f1f5fa !important; }
+html[data-theme="dark"] .meeting-subtitle,
+html[data-theme="dark"] .overview-card-heading p,
+html[data-theme="dark"] .overview-highlight-copy > span,
+html[data-theme="dark"] .overview-mini-title,
+html[data-theme="dark"] .overview-mini-meta,
+html[data-theme="dark"] .overview-no-data,
+html[data-theme="dark"] .overview-empty-state p,
+html[data-theme="dark"] .copilot-title p,
+html[data-theme="dark"] .content-heading p,
+html[data-theme="dark"] .memory-toolbar,
+html[data-theme="dark"] .memory-item-card > p,
+html[data-theme="dark"] .memory-status-line,
+html[data-theme="dark"] .memory-evidence-footer,
+html[data-theme="dark"] .transcript-segment-body p,
+html[data-theme="dark"] .transcript-segment p,
+html[data-theme="dark"] .interim-transcript p,
+html[data-theme="dark"] .chat-message > p,
+html[data-theme="dark"] .chat-broader-context p,
+html[data-theme="dark"] .recovery-answer-card > p,
+html[data-theme="dark"] .recovery-intro p,
+html[data-theme="dark"] .capture-status p,
+html[data-theme="dark"] .connection-feedback,
+html[data-theme="dark"] .transcript-empty p { color: #c8d3df !important; }
+html[data-theme="dark"] .sidebar-label,
+html[data-theme="dark"] .sidebar-section-label,
+html[data-theme="dark"] .sidebar-meeting-meta,
+html[data-theme="dark"] .sidebar-empty-history,
+html[data-theme="dark"] .overview-highlight-time,
+html[data-theme="dark"] .chat-composer-footer,
+html[data-theme="dark"] .chat-retrieval-mode,
+html[data-theme="dark"] .word-timing-list small,
+html[data-theme="dark"] .capture-card-footer,
+html[data-theme="dark"] .memory-card-top time { color: #afbdcc !important; }
+html[data-theme="dark"] .text-action,
+html[data-theme="dark"] .overview-card-heading .text-action,
+html[data-theme="dark"] .chat-heading .text-action { color: #b8afff !important; }
+html[data-theme="dark"] .text-action:hover { color: #ddd7ff !important; }
+html[data-theme="dark"] .memory-toolbar > span { color: #c1cbd7 !important; }
+html[data-theme="dark"] .memory-toolbar strong { color: #f0f4fa !important; }
+html[data-theme="dark"] .overview-empty-state { border-top-color: #405168 !important; }
+html[data-theme="dark"] .overview-empty-state strong { color: #edf3fa !important; }
+html[data-theme="dark"] .overview-empty-state p,
+html[data-theme="dark"] .overview-no-data { color: #c2cfdd !important; }
+html[data-theme="dark"] .mini-status,
+html[data-theme="dark"] .preview-tag { color: #c9d4e1 !important; background: #2b3b4f !important; border-color: #465a71 !important; }
+html[data-theme="dark"] .ready-tag { color: #bcebd3 !important; background: #29483e !important; border-color: #527565 !important; }
+html[data-theme="dark"] .memory-feedback,
+html[data-theme="dark"] .connection-feedback { color: #dce6f0 !important; background: #29394b !important; border-color: #465a70 !important; }
+
+/* Memory: soft separators and a slate action button, never stark white. */
+html[data-theme="dark"] .memory-toolbar {
+  color: #c8d3df !important;
+  border-top-color: #3d4e63 !important;
+  border-bottom-color: #3d4e63 !important;
+}
+html[data-theme="dark"] .memory-toolbar .outline-button {
+  color: #e6edf5 !important;
+  background: linear-gradient(145deg, #34445a 0%, #2a3a4e 100%) !important;
+  border-color: #53677e !important;
+  box-shadow: 0 2px 5px rgba(0,0,0,.13) !important;
+}
+html[data-theme="dark"] .memory-toolbar .outline-button:hover:not(:disabled) {
+  color: #fff !important;
+  background: linear-gradient(145deg, #40536b 0%, #33465d 100%) !important;
+  border-color: #71849a !important;
+}
+html[data-theme="dark"] .memory-toolbar .outline-button:disabled {
+  color: #a7b4c3 !important;
+  background: #273548 !important;
+  border-color: #3d5066 !important;
+}
+html[data-theme="dark"] .memory-item-card { background: linear-gradient(145deg, #243447 0%, #202f40 100%) !important; border-color: #43566c !important; }
+html[data-theme="dark"] .memory-item-card:hover { border-color: #5c7087 !important; }
+html[data-theme="dark"] .memory-evidence-footer { border-top-color: #3f5065 !important; color: #bac7d4 !important; }
+html[data-theme="dark"] .memory-lifecycle-event { border-bottom-color: #3e5065 !important; }
+html[data-theme="dark"] .memory-lifecycle-details,
+html[data-theme="dark"] .memory-lifecycle-details summary { color: #cbd6e1 !important; }
+html[data-theme="dark"] .memory-item-card blockquote { color: #d3deea !important; background: #2a3b50 !important; border-left-color: #9c92f0 !important; }
+
+/* Ask Contexa: no white welcome card or low-contrast clear-chat action. */
+html[data-theme="dark"] .chat-welcome {
+  color: #f0f4f9 !important;
+  background: linear-gradient(145deg, #26374b 0%, #202f40 100%) !important;
+  border-color: #465a71 !important;
+}
+html[data-theme="dark"] .chat-welcome h4 { color: #f4f6fb !important; }
+html[data-theme="dark"] .chat-welcome > p { color: #cbd6e1 !important; }
+html[data-theme="dark"] .chat-welcome-icon { color: #e6e2ff !important; background: #40436f !important; border-color: #636b98 !important; }
+html[data-theme="dark"] .chat-suggestions button { color: #e1eafa !important; background: #2c3e53 !important; border-color: #4a6078 !important; }
+html[data-theme="dark"] .chat-suggestions button:hover { color: #fff !important; background: #354b63 !important; border-color: #7d78c9 !important; }
+html[data-theme="dark"] .chat-composer { color: #eaf0f6 !important; background: #192736 !important; border-top-color: #3b4d62 !important; }
+html[data-theme="dark"] .chat-input-row { background: #24364a !important; border-color: #465b72 !important; }
+html[data-theme="dark"] .chat-input-row textarea { color: #f0f4f9 !important; background: transparent !important; }
+html[data-theme="dark"] .chat-input-row textarea::placeholder { color: #b3c0ce !important; }
+html[data-theme="dark"] .chat-input-row button { color: #fff !important; background: #675fc5 !important; }
+html[data-theme="dark"] .chat-input-row button:hover:not(:disabled) { background: #7a72dc !important; }
+html[data-theme="dark"] .chat-scope-row button { color: #dce6f1 !important; background: #293b50 !important; border-color: #4a6078 !important; }
+html[data-theme="dark"] .chat-scope-row button.active { color: #f2efff !important; background: #3b4267 !important; border-color: #8b82e2 !important; }
+
+/* Diagnostics and capture panels: all nested controls follow the theme. */
+html[data-theme="dark"] .manual-capture-details,
+html[data-theme="dark"] .transcription-diagnostics-details,
+html[data-theme="dark"] .capture-diagnostics-details {
+  color: #edf2f8 !important;
+  background: linear-gradient(145deg, #243448 0%, #202f40 100%) !important;
+  border-color: #455a72 !important;
+}
+html[data-theme="dark"] .manual-capture-details > summary strong,
+html[data-theme="dark"] .capture-status strong { color: #f1f5fa !important; }
+html[data-theme="dark"] .manual-capture-details > summary small,
+html[data-theme="dark"] .capture-source-row > label,
+html[data-theme="dark"] .consent-checkbox,
+html[data-theme="dark"] .transcription-diagnostics-details > summary,
+html[data-theme="dark"] .transcription-diagnostics-details > p,
+html[data-theme="dark"] .capture-diagnostics-details,
+html[data-theme="dark"] .capture-diagnostics-details > summary { color: #c5d1de !important; }
+html[data-theme="dark"] .capture-source-row select,
+html[data-theme="dark"] .session-create-row input { color: #edf2f8 !important; background: #1c2b3b !important; border-color: #4a5f77 !important; }
+html[data-theme="dark"] .optional-label { color: #c7d3e0 !important; background: #2e4055 !important; border-color: #4b6178 !important; }
+
+/* Keep semantic colours on status and memory tags, but raise text contrast. */
+html[data-theme="dark"] .type-decision,
+html[data-theme="dark"] .type-action_item,
+html[data-theme="dark"] .type-topic,
+html[data-theme="dark"] .type-fact,
+html[data-theme="dark"] .type-proposal,
+html[data-theme="dark"] .type-question,
+html[data-theme="dark"] .type-open_question,
+html[data-theme="dark"] .memory-type-tag { color: #e3ebf4 !important; background: #31445a !important; border-color: #50657d !important; }
+html[data-theme="dark"] .capture-status.is-active,
+html[data-theme="dark"] .interim-transcript,
+html[data-theme="dark"] .transcript-persistence-note { background: #263f4b !important; border-color: #466675 !important; }
+html[data-theme="dark"] .capture-status.is-pending,
+html[data-theme="dark"] .transcription-setup-notice { background: #3b3529 !important; border-color: #69583b !important; }
+html[data-theme="dark"] .transcription-setup-notice strong { color: #f3dcae !important; }
+html[data-theme="dark"] .transcription-setup-notice p,
+html[data-theme="dark"] .transcription-setup-notice code { color: #e6d4ac !important; }
+
+/* Transcript speaker labels retain a clear violet-blue identity. */
+html[data-theme="dark"] .transcript-speaker { color: #b4aaff !important; }
+html[data-theme="dark"] .transcript-segment,
+html[data-theme="dark"] .transcript-segment-body,
+html[data-theme="dark"] .interim-transcript { border-bottom-color: #3d5066 !important; }
+html[data-theme="dark"] .transcript-segment-focused { background: #293c52 !important; outline-color: rgba(174,164,255,.35) !important; }
+
+/* Sidebar and status controls use the same deeper slate family. */
+html[data-theme="dark"] .nav-item { color: #c5d1de !important; }
+html[data-theme="dark"] .nav-item:hover { color: #f4f7fb !important; background: rgba(151, 174, 200, .09) !important; }
+html[data-theme="dark"] .nav-item.active { color: #f4f7fb !important; background: linear-gradient(90deg, rgba(111,124,157,.28), rgba(86,103,134,.16)) !important; border-color: rgba(145,162,185,.26) !important; }
+html[data-theme="dark"] .nav-item.active .nav-icon { color: #c9c3ff !important; }
+html[data-theme="dark"] .nav-count { color: #edf2f8 !important; background: #30445a !important; border-color: #4d627a !important; }
+html[data-theme="dark"] .sidebar-new-meeting { color: #edf3f9 !important; background: #26384c !important; border-color: #465d75 !important; }
+html[data-theme="dark"] .sidebar-new-meeting:hover { background: #30455d !important; border-color: #617994 !important; }
+html[data-theme="dark"] .sidebar-meeting-item { color: #d3dce6 !important; }
+html[data-theme="dark"] .sidebar-meeting-item:hover { background: rgba(151,174,200,.08) !important; }
+html[data-theme="dark"] .sidebar-meeting-item.selected { color: #f4f7fb !important; background: linear-gradient(100deg, #293c51, #223246) !important; border-color: #4b6078 !important; }
+html[data-theme="dark"] .sidebar-meeting-meta { color: #b4c2d1 !important; }
+html[data-theme="dark"] .sidebar-capture-card { color: #eef3f8 !important; background: linear-gradient(145deg, #24364a, #1e2d3d) !important; border-color: #455a72 !important; }
+html[data-theme="dark"] .sidebar-capture-card > strong { color: #f5f7fb !important; }
+html[data-theme="dark"] .sidebar-capture-card > p,
+html[data-theme="dark"] .capture-card-topline,
+html[data-theme="dark"] .capture-card-footer { color: #c0ccd8 !important; }
+html[data-theme="dark"] .connection-pill,
+html[data-theme="dark"] .topbar .connection-pill,
+html[data-theme="dark"] .environment-tag,
+html[data-theme="dark"] .topbar .environment-tag { color: #dce6f0 !important; background: #26384b !important; border-color: #435970 !important; }
+html[data-theme="dark"] .connection-pill.connected { color: #c4f1dd !important; background: #254438 !important; border-color: #456f5e !important; }
+
+/* Welcome screen: a little more atmosphere, with the same brand colours. */
+html[data-theme="dark"] .welcome-screen {
+  color: #f1f5fa !important;
+  background:
+    radial-gradient(ellipse 60% 60% at 50% 38%, rgba(107, 103, 190, .17) 0%, rgba(107, 103, 190, 0) 72%),
+    radial-gradient(ellipse 38% 48% at 5% 100%, rgba(65, 124, 153, .13) 0%, rgba(65, 124, 153, 0) 72%),
+    linear-gradient(135deg, #141d29 0%, #1b2a3a 52%, #151f2c 100%) !important;
+}
+html[data-theme="dark"] .welcome-content h1 { color: #f4f6fb !important; }
+html[data-theme="dark"] .welcome-content h1 span { color: #b7adff !important; }
+html[data-theme="dark"] .welcome-eyebrow { color: #c7c4ef !important; }
+html[data-theme="dark"] .welcome-description { color: #cbd5e0 !important; }
+html[data-theme="dark"] .welcome-footnote,
+html[data-theme="dark"] .welcome-footer { color: #aebdcb !important; }
+html[data-theme="dark"] .welcome-start-button { background: linear-gradient(105deg, #746be0 0%, #625cc9 56%, #477f96 100%) !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-menu { animation: none !important; }
+}
+
+/* ------------------------------------------------------------------
+   Contexa dark-theme contrast polish (2026-12-26)
+   Targeted fixes from the latest Windows screenshots. This block only
+   refines Dark mode and leaves the approved blue/graphite palette intact.
+   ------------------------------------------------------------------ */
+
+/* Give the overview container a little breathing room in Dark mode. */
+html[data-theme="dark"] .meeting-overview {
+  padding: 10px;
+  border-radius: 14px;
+}
+html[data-theme="dark"] .overview-section-heading {
+  padding: 2px 5px 1px;
+}
+
+/* Meeting-summary item titles were inheriting the Light theme's dark ink. */
+html[data-theme="dark"] .overview-highlight-copy > strong {
+  color: #f0f4fa !important;
+  opacity: 1 !important;
+}
+html[data-theme="dark"] .overview-highlight-copy > span {
+  color: #cbd6e2 !important;
+}
+html[data-theme="dark"] .overview-highlight-time {
+  color: #aebdcd !important;
+}
+
+/* Summary and list rows use soft slate separators, never near-white lines. */
+html[data-theme="dark"] .overview-highlight-row,
+html[data-theme="dark"] .overview-mini-item {
+  border-top-color: #3d4e62 !important;
+  border-bottom-color: transparent !important;
+}
+html[data-theme="dark"] .overview-highlight-row:first-child,
+html[data-theme="dark"] .overview-mini-item:first-child {
+  border-top-color: transparent !important;
+}
+html[data-theme="dark"] .overview-highlight-row:hover .overview-highlight-copy > strong,
+html[data-theme="dark"] .overview-mini-item:hover .overview-mini-title,
+html[data-theme="dark"] .overview-open-question-row:hover > span:first-child {
+  color: #b9adff !important;
+}
+html[data-theme="dark"] .overview-highlight-row:focus-visible,
+html[data-theme="dark"] .overview-mini-item:focus-visible {
+  outline-color: rgba(177, 165, 255, .58) !important;
+}
+
+/* The manual diagnostics <details> has Light-only open/summary backgrounds
+   with higher specificity; override both states and the expanded body. */
+html[data-theme="dark"] .manual-capture-details,
+html[data-theme="dark"] .manual-capture-details[open] {
+  color: #edf2f8 !important;
+  background: linear-gradient(145deg, #243448 0%, #202f40 100%) !important;
+  border-color: #455a72 !important;
+}
+html[data-theme="dark"] .manual-capture-details > summary,
+html[data-theme="dark"] .manual-capture-details[open] > summary {
+  color: #edf2f8 !important;
+  background: linear-gradient(100deg, #2a3a4e 0%, #243448 100%) !important;
+  border-bottom-color: #40546b !important;
+}
+html[data-theme="dark"] .manual-capture-details .meeting-actions {
+  color: #dbe4ee !important;
+  background: #202e3e !important;
+}
+html[data-theme="dark"] .manual-summary-icon {
+  color: #d8d1ff !important;
+  background: #41436d !important;
+  border: 1px solid #62658e !important;
+}
+html[data-theme="dark"] .manual-capture-details > .manual-capture-mute-note {
+  color: #e8d9b7 !important;
+  background: linear-gradient(145deg, #3b352a 0%, #332f29 100%) !important;
+  border-color: #685a40 !important;
+}
+
+/* Catch me up and I'm lost previously retained white Light-mode callouts. */
+html[data-theme="dark"] .recovery-intro,
+html[data-theme="dark"] .recovery-catchup-intro,
+html[data-theme="dark"] .recovery-lost-intro {
+  color: #edf2f8 !important;
+  background: linear-gradient(145deg, #293a50 0%, #223247 100%) !important;
+  border-color: #485d75 !important;
+  box-shadow: 0 4px 12px rgba(3, 8, 15, .12) !important;
+}
+html[data-theme="dark"] .recovery-intro strong {
+  color: #f1f5fa !important;
+}
+html[data-theme="dark"] .recovery-intro p {
+  color: #cbd6e2 !important;
+}
+html[data-theme="dark"] .recovery-primary-button {
+  color: #ece9ff !important;
+  background: linear-gradient(140deg, #3b496c 0%, #303f58 100%) !important;
+  border-color: #626c99 !important;
+  box-shadow: 0 2px 6px rgba(3, 8, 15, .12) !important;
+}
+html[data-theme="dark"] .recovery-primary-button:hover:not(:disabled) {
+  color: #fff !important;
+  background: linear-gradient(140deg, #48577e 0%, #394b67 100%) !important;
+  border-color: #8d86d0 !important;
+}
+html[data-theme="dark"] .recovery-primary-button:disabled {
+  color: #aab6c5 !important;
+  background: #2a394b !important;
+  border-color: #46586e !important;
+  opacity: .72;
+}
+html[data-theme="dark"] .recovery-empty-state {
+  color: #cbd6e2 !important;
+  background: #202f40 !important;
+  border-color: #4a5e75 !important;
+}
+html[data-theme="dark"] .recovery-answer-heading strong,
+html[data-theme="dark"] .recovery-highlights > h4 {
+  color: #edf2f8 !important;
+}
+html[data-theme="dark"] .recovery-answer-heading span {
+  color: #a8dfc7 !important;
+}
+
+/* Make Clear chat easy to find without enlarging every text action. */
+.chat-heading .text-action {
+  min-height: 28px;
+  padding: 4px 2px;
+  font-size: 13px;
+  line-height: 1.35;
+  font-weight: 750;
+}
+html[data-theme="dark"] .chat-heading .text-action {
+  color: #c1b7ff !important;
+}
+html[data-theme="dark"] .chat-heading .text-action:hover:not(:disabled) {
+  color: #e0d9ff !important;
+}
+
+/* A brighter, more legible transcript violet that still fits the brand. */
+html[data-theme="dark"] .transcript-speaker,
+html[data-theme="dark"] .transcript-segment .transcript-speaker,
+html[data-theme="dark"] .interim-transcript .transcript-speaker {
+  color: #c0b4ff !important;
+}
+
+/* Keep the scrollbars quiet: narrow, low-contrast tracks and soft thumbs. */
+html[data-theme="dark"] .meeting-column,
+html[data-theme="dark"] .copilot-content,
+html[data-theme="dark"] .sidebar-meetings-list,
+html[data-theme="dark"] .sidebar-history-region,
+html[data-theme="dark"] .sidebar-history-region .sidebar-meetings-list {
+  scrollbar-width: thin !important;
+  scrollbar-color: rgba(146, 166, 190, .27) transparent !important;
+}
+html[data-theme="dark"] *::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+html[data-theme="dark"] *::-webkit-scrollbar-track {
+  background: transparent !important;
+}
+html[data-theme="dark"] *::-webkit-scrollbar-thumb {
+  background: rgba(146, 166, 190, .24) !important;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+html[data-theme="dark"] *::-webkit-scrollbar-thumb:hover {
+  background: rgba(166, 184, 207, .36) !important;
+  background-clip: padding-box;
+}
+
+
+/* Semantic memory labels: preserve the Light-theme category identities in Dark mode. */
+html[data-theme="dark"] .memory-type-tag {
+  color: #d7e1ed !important;
+  background: #34465c !important;
+  border-color: #52677f !important;
+}
+html[data-theme="dark"] .memory-type-tag.type-decision {
+  color: #bcebd1 !important;
+  background: #294d43 !important;
+  border-color: #527567 !important;
+}
+html[data-theme="dark"] .memory-type-tag.type-action_item {
+  color: #ffe2ad !important;
+  background: #51452f !important;
+  border-color: #786746 !important;
+}
+html[data-theme="dark"] .memory-type-tag.type-topic {
+  color: #b9e3f3 !important;
+  background: #29495d !important;
+  border-color: #496e83 !important;
+}
+html[data-theme="dark"] .memory-type-tag.type-fact {
+  color: #d1d2ff !important;
+  background: #3b4268 !important;
+  border-color: #626b9a !important;
+}
+html[data-theme="dark"] .memory-type-tag.type-proposal {
+  color: #ffe0a6 !important;
+  background: #51442e !important;
+  border-color: #7b6745 !important;
+}
+html[data-theme="dark"] .memory-type-tag.type-argument {
+  color: #c9d9f0 !important;
+  background: #34475f !important;
+  border-color: #536b88 !important;
+}
+html[data-theme="dark"] .memory-type-tag.type-question,
+html[data-theme="dark"] .memory-type-tag.type-open_question {
+  color: #e2c9ff !important;
+  background: #45395f !important;
+  border-color: #725c91 !important;
+}
+html[data-theme="dark"] .memory-type-tag.type-event {
+  color: #f2d0b3 !important;
+  background: #523f34 !important;
+  border-color: #785b49 !important;
+}
+html[data-theme="dark"] .memory-type-tag.type-person,
+html[data-theme="dark"] .memory-type-tag.type-entity {
+  color: #bce7e4 !important;
+  background: #294b4d !important;
+  border-color: #4c7778 !important;
+}
+
+/* Darken the transcript violet slightly while keeping it bright on slate. */
+html[data-theme="dark"] .transcript-speaker,
+html[data-theme="dark"] .transcript-segment .transcript-speaker,
+html[data-theme="dark"] .interim-transcript .transcript-speaker {
+  color: #aa9cef !important;
+}
+
+/* Keep the Light-theme purple text hover interaction across all overview lists. */
+html[data-theme="dark"] .overview-highlight-row:hover .overview-highlight-copy > strong,
+html[data-theme="dark"] .overview-mini-item:hover .overview-mini-title,
+html[data-theme="dark"] .overview-open-question-row:hover > span:first-child,
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--decision .overview-mini-item:hover .overview-mini-title,
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-list-card--action .overview-mini-item:hover .overview-mini-title,
+html[data-theme="dark"] .overview-cards-grid > .overview-card.overview-list-card.overview-card-wide .overview-mini-item:hover .overview-mini-title {
+  color: #b8a8ff !important;
+}
+
+/* Give the Memory metric its own amber identity, matching Light mode. */
+html[data-theme="dark"] .metric-icon-memory {
+  color: #f2d28d !important;
+  background: #594a32 !important;
+  border: 1px solid rgba(242, 210, 141, .18) !important;
+}
+
+
+/* Chat messages should float as individual cards, matching Light mode.
+   The thread is only a layout container; never render it as a second card. */
+html[data-theme="dark"] .chat-thread {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 12px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  color: inherit !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+
+/* ------------------------------------------------------------------
+   Contexa chat contrast + light-theme polish (2026-12-26)
+   Keep the approved slate-blue/indigo palette. Give each speaker a
+   distinct, accessible message surface and soften Light-mode ink.
+   ------------------------------------------------------------------ */
+
+/* Dark chat: distinguish the user's message from Contexa's response
+   through restrained hue differences, not low-contrast green/purple text. */
+html[data-theme="dark"] .chat-message.chat-assistant {
+  color: #e5edf5 !important;
+  background: linear-gradient(145deg, #30455b 0%, #2b4055 100%) !important;
+  border-color: #536980 !important;
+  box-shadow: 0 4px 12px rgba(5, 11, 19, .16) !important;
+}
+html[data-theme="dark"] .chat-message.chat-user {
+  color: #e8ecf8 !important;
+  background: linear-gradient(145deg, #374365 0%, #303b5d 100%) !important;
+  border-color: #626f98 !important;
+  box-shadow: 0 4px 12px rgba(5, 11, 19, .17) !important;
+}
+html[data-theme="dark"] .chat-message.chat-assistant .chat-message-label {
+  color: #a6e8d3 !important;
+  font-weight: 850 !important;
+  text-shadow: 0 1px 0 rgba(8, 20, 28, .18);
+}
+html[data-theme="dark"] .chat-message.chat-user .chat-message-label {
+  color: #d7ceff !important;
+  font-weight: 850 !important;
+  text-shadow: 0 1px 0 rgba(8, 15, 32, .18);
+}
+html[data-theme="dark"] .chat-message > p {
+  color: #e5edf5 !important;
+}
+html[data-theme="dark"] .chat-message.chat-error {
+  color: #f8e9eb !important;
+  background: linear-gradient(145deg, #49333d 0%, #3e303b 100%) !important;
+  border-color: #795363 !important;
+}
+html[data-theme="dark"] .chat-message.chat-error .chat-message-label {
+  color: #ffc0cb !important;
+}
+
+/* Light mode: lighten the near-black ink slightly while keeping strong
+   contrast. This affects variable-driven headings/body copy consistently. */
+html[data-theme="light"] {
+  --ink: #2b3952;
+  --ink-soft: #4a5a73;
+}
+html[data-theme="light"] .chat-message > p {
+  color: #46546c !important;
+}
+html[data-theme="light"] .chat-message-label {
+  color: #5d55c7 !important;
+}
+html[data-theme="light"] .chat-user .chat-message-label {
+  color: #6e7890 !important;
+}
+html[data-theme="light"] .welcome-brand {
+  color: #35435d !important;
+}
+html[data-theme="light"] .welcome-content h1 {
+  color: #2b3952 !important;
+}
+html[data-theme="light"] .welcome-description {
+  color: #687790 !important;
+}
+html[data-theme="light"] .welcome-brand img,
+html[data-theme="light"] .brand-logo {
+  filter: brightness(1.055) saturate(1.06) drop-shadow(0 3px 8px rgba(77, 70, 174, .12));
+}
+html[data-theme="light"] .welcome-hero-logo {
+  filter: brightness(1.045) saturate(1.06) drop-shadow(0 12px 18px rgba(65, 54, 160, .14));
+}
+
+/* Give the Light-mode start action a more confident, saturated brand gradient.
+   Keep white label contrast and a controlled shadow rather than a pale wash. */
+html[data-theme="light"] .welcome-start-button {
+  color: #fff !important;
+  background: linear-gradient(105deg, #7065e2 0%, #594dce 57%, #3289a5 100%) !important;
+  border: 1px solid rgba(79, 70, 190, .22) !important;
+  box-shadow: 0 9px 21px rgba(77, 67, 185, .22), inset 0 1px 0 rgba(255, 255, 255, .23) !important;
+}
+html[data-theme="light"] .welcome-start-button:hover {
+  background: linear-gradient(105deg, #7c72eb 0%, #6559d8 57%, #3d96b0 100%) !important;
+  box-shadow: 0 12px 25px rgba(77, 67, 185, .27), inset 0 1px 0 rgba(255, 255, 255, .25) !important;
+}
+html[data-theme="light"] .welcome-start-arrow {
+  color: #fff !important;
+}
+
+
+/* ------------------------------------------------------------------
+   Contexa targeted dark-mode legibility polish (2026-12-26)
+   Scope: context labels, external-source links, meeting evidence and
+   the welcome CTA. Existing slate surfaces and light theme are intact.
+   ------------------------------------------------------------------ */
+html[data-theme="dark"] .chat-context-label {
+  color: #8fc8d0 !important;
+}
+html[data-theme="dark"] .chat-context-label span {
+  color: #becbd8 !important;
+}
+html[data-theme="dark"] .chat-evidence > span {
+  color: #b5c2d0 !important;
+}
+html[data-theme="dark"] .chat-external-source strong {
+  color: #ab9ff4 !important;
+}
+html[data-theme="dark"] .chat-external-source small {
+  color: #c5d0dd !important;
+}
+html[data-theme="dark"] .chat-evidence button > span:first-child {
+  color: #a49af2 !important;
+}
+html[data-theme="dark"] .chat-evidence q {
+  color: #cbd5df !important;
+}
+html[data-theme="dark"] .chat-evidence button > span:last-child {
+  color: #b2bfd0 !important;
+}
+html[data-theme="dark"] .welcome-start-button {
+  color: #fff !important;
+  background: linear-gradient(105deg, #8277ef 0%, #7068dc 55%, #5394b0 100%) !important;
+  border: 1px solid rgba(183, 176, 255, .24) !important;
+  box-shadow:
+    0 11px 24px rgba(8, 14, 25, .28),
+    0 4px 15px rgba(105, 94, 221, .20),
+    inset 0 1px 0 rgba(255, 255, 255, .20) !important;
+}
+html[data-theme="dark"] .welcome-start-button:hover {
+  background: linear-gradient(105deg, #9187f7 0%, #7e77e8 55%, #62a1bb 100%) !important;
+  box-shadow:
+    0 14px 28px rgba(8, 14, 25, .30),
+    0 5px 18px rgba(105, 94, 221, .25),
+    inset 0 1px 0 rgba(255, 255, 255, .24) !important;
+}
