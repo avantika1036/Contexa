@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -28,6 +29,26 @@ class Settings(BaseSettings):
     xai_api_key: str | None = None
     xai_base_url: str | None = None
     memory_model: str = "openai/gpt-oss-120b"
+
+    # Phase 6 semantic retrieval runs locally with FastEmbed/ONNX Runtime.
+    # The public model is downloaded once into a local cache; no embedding API key
+    # or per-request provider charge is involved. Set local_files_only=true to
+    # prohibit model downloads and use lexical/temporal retrieval when uncached.
+    local_embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    local_embedding_cache_dir: str = str(Path.home() / ".cache" / "contexa" / "fastembed")
+    local_embedding_local_files_only: bool = False
+    local_embedding_threads: int = Field(default_factory=lambda: max(1, min(4, os.cpu_count() or 1)))
+    embedding_max_index_documents_per_question: int = 512
+
+    # Optional external research through a user-operated SearXNG instance.
+    # No hosted search provider, API key, or paid search account is required.
+    # Leave blank to disable external research entirely.
+    searxng_base_url: str | None = None
+
+    # Tavily Researcher free tier: 1,000 credits/month; cap Contexa at 900.
+    # The cap cannot be raised above 900 through application configuration.
+    tavily_api_key: str | None = None
+    tavily_free_monthly_credit_limit: int = Field(default=900, ge=0, le=900)
     # Structured memory uses bounded incremental batches plus an optional final reconciliation pass.
     # Calls are triggered by batch thresholds, never once per transcript segment.
     # `MEMORY_AUTO_EXTRACT` is retained only for legacy .env compatibility; it does not enable live extraction.

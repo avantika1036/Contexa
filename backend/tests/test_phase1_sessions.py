@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.database import get_session_factory
 from app.main import app
-from app.models import Meeting, MemoryItem, TranscriptSegment
+from app.models import Meeting, MeetingChatMessage, MemoryItem, TranscriptSegment
 from test_health import FakeDeepgramConnection, client, create_session  # noqa: F401
 
 
@@ -60,11 +60,15 @@ def test_delete_meeting_removes_transcript_and_memory(client):
             meeting_id=meeting["id"], item_type="fact", title="t", content="c",
             evidence_quote="Hello.", dedupe_key="k", source_segment_ids=[],
         ))
+        session.add(MeetingChatMessage(
+            meeting_id=meeting["id"], role="user", content="What happened?",
+        ))
         session.commit()
     assert client.delete(f"/api/meetings/{meeting['id']}").status_code == 204
     with _factory()() as session:
         assert session.query(TranscriptSegment).count() == 0
         assert session.query(MemoryItem).count() == 0
+        assert session.query(MeetingChatMessage).count() == 0
     assert client.delete(f"/api/meetings/{meeting['id']}").status_code == 404
 
 

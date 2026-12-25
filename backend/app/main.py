@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import importlib.util
 import logging
 import re
 import time
@@ -15,7 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
 from app.database import engine, get_db, get_session_factory
-from app.models import Meeting, MemoryItem, MemoryExtractionJob, MeetingMemoryCursor, TranscriptSegment
+from app.models import Meeting, MemoryItem, MemoryExtractionJob, MeetingMemoryCursor, TranscriptSegment, MeetingChatMessage
 from app.schemas import (
     MeetingCreate, MeetingRead, MemoryExtractionResponse, MemoryItemRead, TranscriptSegmentRead,
     MeetingQuestionRequest, MeetingQuestionResponse, AutoMeetingCreate, AutoMeetingResponse, MeetingIdentityUpgrade,
@@ -30,6 +31,9 @@ from app.memory_queue import (
     serialize_job,
 )
 from app.qa_service import answer_meeting_question as generate_meeting_answer
+from app.retrieval_service import EMBEDDING_DIMENSIONS, retrieve_meeting_context
+from app.research_service import search_external_context
+from app.tavily_budget import read_tavily_usage, reserve_tavily_credit
 from starlette.websockets import WebSocketState
 from app.speaker_segments import SpeakerIdentityMap, split_words_by_speaker
 from app.transcript_quality import (
@@ -465,6 +469,11 @@ def _delete_meeting_records(db: Session, meeting_id: str) -> None:
     if _memory_queue_schema_ready(db.get_bind()):
         db.execute(delete(MemoryExtractionJob).where(MemoryExtractionJob.meeting_id == meeting_id))
         db.execute(delete(MeetingMemoryCursor).where(MeetingMemoryCursor.meeting_id == meeting_id))
+    # Delete persisted Q&A explicitly too; this keeps cleanup deterministic on SQLite
+    # test databases and does not rely solely on database-level FK cascade settings.
+    # Guard the Phase 6 table so cleanup remains compatible with pre-Phase-6 schemas.
+    if sqlalchemy_inspect(db.get_bind()).has_table("meeting_chat_messages"):
+        db.execute(delete(MeetingChatMessage).where(MeetingChatMessage.meeting_id == meeting_id))
     db.execute(delete(MemoryItem).where(MemoryItem.meeting_id == meeting_id))
     db.execute(delete(TranscriptSegment).where(TranscriptSegment.meeting_id == meeting_id))
     db.execute(delete(Meeting).where(Meeting.id == meeting_id))
@@ -892,10 +901,24 @@ def resume_meeting(meeting_id: str, db: Session = Depends(get_db)) -> Meeting:
 @app.get("/api/meetings", response_model=list[MeetingRead], tags=["meetings"])
 def list_meetings(
     limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> list[Meeting]:
-    statement = select(Meeting).order_by(Meeting.created_at.desc()).limit(limit)
+    """Return a deterministic page of meeting history, newest first."""
+    statement = (
+        select(Meeting)
+        .order_by(Meeting.created_at.desc(), Meeting.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
     return list(db.scalars(statement).all())
+
+
+@app.get("/api/meetings/count", tags=["meetings"])
+def count_meetings(db: Session = Depends(get_db)) -> dict[str, int]:
+    """Return the total number of stored meetings independently of page size."""
+    total = db.scalar(select(func.count()).select_from(Meeting)) or 0
+    return {"total": int(total)}
 
 
 @app.get("/api/meetings/{meeting_id}", response_model=MeetingRead, tags=["meetings"])
@@ -1090,6 +1113,138 @@ def memory_status() -> dict[str, object]:
     }
 
 
+def _chat_message_chronological_key(message: MeetingChatMessage) -> tuple[datetime, int, str]:
+    """Stable ascending order for a conversation turn, including timestamp ties."""
+    role_order = {"user": 0, "assistant": 1}.get(message.role, 2)
+    return (message.created_at, role_order, message.id)
+
+
+@app.get("/api/meetings/{meeting_id}/chat/history", tags=["meeting Q&A"])
+def get_meeting_chat_history(
+    meeting_id: str,
+    limit: int = Query(default=100, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    meeting = db.get(Meeting, meeting_id)
+    if meeting is None:
+        raise HTTPException(status_code=404, detail="Meeting session not found.")
+    if not sqlalchemy_inspect(db.get_bind()).has_table("meeting_chat_messages"):
+        raise HTTPException(status_code=503, detail="Meeting chat history is not installed. Run Alembic migrations to head.")
+    rows = list(db.scalars(
+        select(MeetingChatMessage)
+        .where(MeetingChatMessage.meeting_id == meeting_id)
+        .order_by(MeetingChatMessage.created_at.desc(), MeetingChatMessage.id.desc())
+        .limit(limit)
+    ).all())
+    rows.sort(key=_chat_message_chronological_key)
+    return {"meeting_id": meeting_id, "messages": [
+        {
+            "id": row.id, "role": row.role, "content": row.content, "scope": row.scope,
+            "intent": row.intent, "broader_context": row.broader_context,
+            "research_summary": row.research_summary, "evidence": row.evidence or [], "external_sources": row.external_sources or [],
+            "model": row.model_name, "retrieval_mode": row.retrieval_mode,
+            "context_segments_used": row.context_segments_used,
+            "created_at": row.created_at,
+        } for row in rows
+    ]}
+
+
+@app.delete("/api/meetings/{meeting_id}/chat/history", tags=["meeting Q&A"])
+def clear_meeting_chat_history(
+    meeting_id: str,
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    meeting = db.get(Meeting, meeting_id)
+    if meeting is None:
+        raise HTTPException(status_code=404, detail="Meeting session not found.")
+    if not sqlalchemy_inspect(db.get_bind()).has_table("meeting_chat_messages"):
+        raise HTTPException(status_code=503, detail="Meeting chat history is not installed. Run Alembic migrations to head.")
+    deleted = db.execute(delete(MeetingChatMessage).where(MeetingChatMessage.meeting_id == meeting_id)).rowcount or 0
+    db.commit()
+    return {"meeting_id": meeting_id, "deleted_messages": int(deleted)}
+
+
+@app.get("/api/meetings/{meeting_id}/context/overview", tags=["meeting Q&A"])
+def meeting_context_overview(
+    meeting_id: str,
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    meeting = db.get(Meeting, meeting_id)
+    if meeting is None:
+        raise HTTPException(status_code=404, detail="Meeting session not found.")
+    memory_rows = list(db.scalars(
+        select(MemoryItem).where(MemoryItem.meeting_id == meeting_id)
+        .order_by(MemoryItem.start_seconds, MemoryItem.created_at)
+    ).all()) if _memory_schema_ready(db.get_bind()) else []
+    transcript_latest = db.scalar(
+        select(func.max(TranscriptSegment.end_seconds)).where(TranscriptSegment.meeting_id == meeting_id)
+    ) or 0.0
+    def compact(item: MemoryItem) -> dict[str, object]:
+        return {
+            "id": item.id, "item_type": item.item_type, "title": item.title,
+            "content": item.content, "status": item.status,
+            "decision_state": item.decision_state, "owner": item.owner,
+            "due_date_text": item.due_date_text, "evidence_quote": item.evidence_quote,
+            "start_seconds": item.start_seconds, "end_seconds": item.end_seconds,
+            "evidence_segment_ids": item.evidence_segment_ids or [],
+        }
+    topics = [item for item in memory_rows if item.item_type == "topic" and item.status not in {"resolved", "completed", "rejected"}]
+    decisions = [item for item in memory_rows if item.item_type == "decision"]
+    actions = [item for item in memory_rows if item.item_type == "action_item" and item.status not in {"completed", "resolved", "rejected"}]
+    questions = [item for item in memory_rows if item.item_type in {"question", "open_question"} and item.status not in {"completed", "resolved", "rejected"}]
+    return {
+        "meeting_id": meeting_id,
+        "duration_seconds": float(transcript_latest),
+        "current_topic": compact(max(topics, key=lambda item: (item.start_seconds, item.created_at))) if topics else None,
+        "recent_decisions": [compact(item) for item in sorted(decisions, key=lambda item: (item.start_seconds, item.created_at), reverse=True)[:8]],
+        "active_action_items": [compact(item) for item in sorted(actions, key=lambda item: (item.start_seconds, item.created_at), reverse=True)[:12]],
+        "unresolved_questions": [compact(item) for item in sorted(questions, key=lambda item: (item.start_seconds, item.created_at), reverse=True)[:12]],
+    }
+
+
+@app.get("/api/copilot/status", tags=["meeting Q&A"])
+def copilot_status(db: Session = Depends(get_db)) -> dict[str, object]:
+    chat_schema_ready = sqlalchemy_inspect(db.get_bind()).has_table("meeting_chat_messages")
+    vector_schema_ready = False
+    if db.get_bind().dialect.name == "postgresql":
+        try:
+            vector_schema_ready = bool(db.execute(text("""
+                SELECT to_regtype('vector') IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='transcript_segments' AND column_name='embedding')
+                   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='memory_items' AND column_name='embedding')
+            """)).scalar())
+        except Exception:
+            db.rollback()
+            vector_schema_ready = False
+    try:
+        fastembed_installed = importlib.util.find_spec("fastembed") is not None
+    except (ImportError, ValueError):
+        fastembed_installed = False
+    semantic_available = fastembed_installed and vector_schema_ready
+    research_configured = bool((settings.tavily_api_key or "").strip() or (settings.searxng_base_url or "").strip())
+    tavily_usage = read_tavily_usage(db, settings.tavily_free_monthly_credit_limit)
+    return {
+        "chat_configured": bool(settings.memory_api_key),
+        "persistent_history_ready": chat_schema_ready,
+        "semantic_embedding_provider": "local_fastembed",
+        "semantic_embedding_package_installed": fastembed_installed,
+        "semantic_embedding_model": settings.local_embedding_model,
+        "semantic_embedding_dimensions": EMBEDDING_DIMENSIONS,
+        "semantic_embedding_local_files_only": settings.local_embedding_local_files_only,
+        "pgvector_schema_ready": vector_schema_ready,
+        "semantic_retrieval_available": semantic_available,
+        "retrieval_fallback": "lexical_temporal",
+        "external_research_enabled": research_configured,
+        "external_research_provider": "tavily_free" if (settings.tavily_api_key or "").strip() else ("self_hosted_searxng" if (settings.searxng_base_url or "").strip() else None),
+        "external_research_requires_api_key": bool(settings.tavily_api_key),
+        "tavily_free_monthly_credit_limit": tavily_usage["credit_limit"],
+        "tavily_credits_used_by_contexa": tavily_usage["credits_used"],
+        "tavily_credits_remaining_for_contexa": tavily_usage["credits_remaining"],
+        "tavily_budget_schema_ready": tavily_usage["budget_schema_ready"],
+        "tavily_paid_fallback": False,
+    }
+
+
 @app.post(
     "/api/meetings/{meeting_id}/ask",
     response_model=MeetingQuestionResponse,
@@ -1099,57 +1254,92 @@ async def ask_meeting_question(
     meeting_id: str,
     request: MeetingQuestionRequest,
     db: Session = Depends(get_db),
+    session_factory: sessionmaker[Session] = Depends(get_session_factory),
 ) -> dict[str, object]:
-    """Answer explicit user questions from a selected meeting, optionally adding general context."""
+    """Answer from hybrid-retrieved meeting context and persist both sides of the chat turn."""
     meeting = db.get(Meeting, meeting_id)
     if meeting is None:
         raise HTTPException(status_code=404, detail="Meeting session not found.")
+    if not sqlalchemy_inspect(db.get_bind()).has_table("meeting_chat_messages"):
+        raise HTTPException(status_code=503, detail="Phase 6 chat history is not installed. Run `alembic upgrade head` in backend.")
     if not settings.memory_api_key:
         raise HTTPException(
             status_code=503,
             detail="Meeting Q&A is not configured. Add GROQ_API_KEY to the repository-root .env file and restart Contexa.",
         )
+    if request.scope == "research" and not ((settings.tavily_api_key or "").strip() or (settings.searxng_base_url or "").strip()):
+        raise HTTPException(
+            status_code=503,
+            detail="External research is disabled. Configure a Tavily free-tier key or self-hosted SearXNG; Contexa never upgrades to a paid provider.",
+        )
 
-    transcript_statement = (
-        select(TranscriptSegment)
-        .where(TranscriptSegment.meeting_id == meeting_id)
+    transcript_rows = list(db.scalars(
+        select(TranscriptSegment).where(TranscriptSegment.meeting_id == meeting_id)
         .order_by(TranscriptSegment.start_seconds, TranscriptSegment.created_at)
-    )
-    transcript_rows = list(db.scalars(transcript_statement).all())
-    memory_statement = (
-        select(MemoryItem)
-        .where(MemoryItem.meeting_id == meeting_id)
-        .order_by(MemoryItem.start_seconds, MemoryItem.created_at)
-    )
+    ).all())
     memory_rows: list[MemoryItem] = []
     if _memory_schema_ready(db.get_bind()):
-        memory_rows = list(db.scalars(memory_statement).all())
+        memory_rows = list(db.scalars(
+            select(MemoryItem).where(MemoryItem.meeting_id == meeting_id)
+            .order_by(MemoryItem.start_seconds, MemoryItem.created_at)
+        ).all())
 
-    transcript_context = [
-        {
-            "id": segment.id,
-            "start_seconds": segment.start_seconds,
-            "end_seconds": segment.end_seconds,
-            "speaker_id": segment.speaker_id,
-            "audio_channel": segment.audio_channel,
-            "text": segment.text,
-        }
-        for segment in transcript_rows
-    ]
-    memory_context = [
-        {
-            "id": item.id, "item_type": item.item_type, "title": item.title,
-            "content": item.content, "status": item.status,
-            "decision_state": item.decision_state, "owner": item.owner,
-            "evidence_quote": item.evidence_quote,
-            "source_segment_ids": item.source_segment_ids,
-            "start_seconds": item.start_seconds, "end_seconds": item.end_seconds,
-        }
-        for item in memory_rows
-    ]
-    turns = [turn.model_dump() for turn in request.history[-6:]]
-    # Release the request DB connection during the provider call. No provider request is
-    # made while typing; this route runs only when the user submits an explicit question.
+    try:
+        transcript_context, memory_context, retrieval_mode = await retrieve_meeting_context(
+            db, meeting_id, request.question, transcript_rows, memory_rows,
+            embedding_model=settings.local_embedding_model,
+            embedding_cache_dir=settings.local_embedding_cache_dir,
+            embedding_local_files_only=settings.local_embedding_local_files_only,
+            embedding_threads=settings.local_embedding_threads,
+            max_index_documents=settings.embedding_max_index_documents_per_question,
+            intent=request.intent,
+            anchor_seconds=request.anchor_seconds,
+        )
+    except Exception:
+        logger.exception("Meeting context retrieval failed for meeting %s", meeting_id)
+        raise HTTPException(status_code=500, detail="Contexa could not retrieve this meeting's context.")
+
+    previous_rows = list(db.scalars(
+        select(MeetingChatMessage).where(MeetingChatMessage.meeting_id == meeting_id)
+        .order_by(MeetingChatMessage.created_at.desc(), MeetingChatMessage.id.desc()).limit(8)
+    ).all())
+    previous_rows.sort(key=_chat_message_chronological_key)
+    turns = [{"role": row.role, "content": row.content} for row in previous_rows]
+    research_results: list[dict[str, str]] = []
+    research_provider: str | None = None
+    if request.scope == "research":
+        if settings.tavily_api_key and settings.tavily_api_key.strip():
+            # Reserve one credit before making the single Basic Search request.
+            # Reservations are persistent and atomic; failures are not refunded.
+            try:
+                usage = reserve_tavily_credit(db, settings.tavily_free_monthly_credit_limit)
+            except Exception as exc:
+                logger.exception("Tavily free-tier budget could not be checked")
+                raise HTTPException(status_code=503, detail="Tavily budget storage is unavailable. Run Alembic upgrade head; no Tavily request was sent.") from exc
+            if not usage.get("reserved"):
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Contexa's Tavily free-tier safety cap has been reached ({usage['credits_used']}/{usage['credit_limit']} credits this month). No search was sent and no paid fallback was used. Wait for the monthly reset or remove the Tavily key to use configured self-hosted SearXNG.",
+                )
+            try:
+                research_results = await search_external_context(
+                    request.question, tavily_api_key=settings.tavily_api_key, searxng_base_url=None
+                )
+                research_provider = "tavily_free"
+            except Exception as exc:
+                logger.exception("Tavily free-tier search failed for meeting %s", meeting_id)
+                raise HTTPException(status_code=502, detail="Tavily search failed. The local safety budget was conservatively charged; no paid fallback was attempted.") from exc
+        else:
+            try:
+                research_results = await search_external_context(
+                    request.question, settings.searxng_base_url
+                )
+                research_provider = "self_hosted_searxng"
+            except Exception as exc:
+                logger.exception("Self-hosted external research failed for meeting %s", meeting_id)
+                raise HTTPException(status_code=502, detail="External research failed. Check your self-hosted SearXNG endpoint and JSON output settings.") from exc
+
+    # Do not hold a database connection while waiting on the answer model.
     db.close()
     try:
         answer = await generate_meeting_answer(
@@ -1161,6 +1351,9 @@ async def ask_meeting_question(
             api_key=settings.memory_api_key,
             model=settings.memory_model,
             base_url=settings.memory_base_url,
+            intent=request.intent,
+            research_results=research_results,
+            retrieval_mode=retrieval_mode,
         )
     except Exception as exc:
         logger.exception("Meeting Q&A request failed for meeting %s", meeting_id)
@@ -1169,7 +1362,42 @@ async def ask_meeting_question(
             detail="Contexa could not generate an answer. Check the Groq model, account limits, and backend log.",
         ) from exc
 
-    return {"meeting_id": meeting_id, **answer}
+    user_row = MeetingChatMessage(
+        meeting_id=meeting_id, role="user", content=request.question,
+        scope=request.scope, intent=request.intent, evidence=[], external_sources=[],
+        model_name=settings.memory_model, retrieval_mode=retrieval_mode,
+        context_segments_used=len(transcript_context),
+    )
+    assistant_row = MeetingChatMessage(
+        meeting_id=meeting_id, role="assistant", content=answer["meeting_answer"],
+        scope=request.scope, intent=request.intent,
+        broader_context=answer.get("broader_context"), research_summary=answer.get("research_summary"),
+        evidence=answer.get("evidence", []),
+        external_sources=research_results, model_name=settings.memory_model,
+        retrieval_mode=retrieval_mode, context_segments_used=int(answer.get("context_segments_used", 0)),
+    )
+    try:
+        with session_factory() as write_db:
+            if write_db.get(Meeting, meeting_id) is None:
+                raise HTTPException(status_code=404, detail="Meeting session no longer exists.")
+            write_db.add_all([user_row, assistant_row])
+            write_db.commit()
+            write_db.refresh(user_row)
+            write_db.refresh(assistant_row)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Could not persist chat history for meeting %s", meeting_id)
+        raise HTTPException(status_code=500, detail="The answer was generated but could not be saved to chat history.") from exc
+
+    return {
+        "meeting_id": meeting_id,
+        **answer,
+        "external_sources": research_results,
+        "external_research_provider": research_provider,
+        "user_message_id": user_row.id,
+        "assistant_message_id": assistant_row.id,
+    }
 
 
 @app.get("/api/meetings/{meeting_id}/memory/status", tags=["memory"])

@@ -165,7 +165,10 @@ class MeetingChatTurn(BaseModel):
 
 class MeetingQuestionRequest(BaseModel):
     question: str = Field(min_length=1, max_length=1200)
-    scope: Literal["meeting", "broader"] = "meeting"
+    scope: Literal["meeting", "broader", "research"] = "meeting"
+    intent: Literal["question", "catch_up", "lost"] = "question"
+    anchor_seconds: float | None = Field(default=None, ge=0)
+    # Kept for old clients. The API uses server-persisted history as its source of truth.
     history: list[MeetingChatTurn] = Field(default_factory=list, max_length=8)
 
     @field_validator("question")
@@ -187,7 +190,13 @@ class MeetingQuestionResponse(BaseModel):
     meeting_id: str
     meeting_answer: str
     broader_context: str | None = None
+    research_summary: str | None = None
     evidence: list[MeetingQuestionEvidence] = Field(default_factory=list)
-    scope: Literal["meeting", "broader"]
+    scope: Literal["meeting", "broader", "research"]
     model: str
     context_segments_used: int
+    retrieval_mode: str = "lexical_temporal"
+    external_sources: list[dict[str, Any]] = Field(default_factory=list)
+    external_research_provider: str | None = None
+    user_message_id: str | None = None
+    assistant_message_id: str | None = None

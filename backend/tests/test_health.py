@@ -1247,3 +1247,20 @@ def test_memory_quote_cannot_bridge_an_uncited_transcript_segment(client: TestCl
     )
 
     assert saved == []
+
+
+def test_meeting_history_paginates_and_reports_the_real_total(client):
+    created = [create_session(client, f"Paged meeting {index}") for index in range(5)]
+
+    first_page = client.get("/api/meetings?limit=2&offset=0")
+    second_page = client.get("/api/meetings?limit=2&offset=2")
+    third_page = client.get("/api/meetings?limit=2&offset=4")
+    count = client.get("/api/meetings/count")
+
+    assert first_page.status_code == second_page.status_code == third_page.status_code == 200
+    page_ids = [row["id"] for page in (first_page, second_page, third_page) for row in page.json()]
+    assert len(page_ids) == 5
+    assert len(set(page_ids)) == 5
+    assert set(page_ids) == {row["id"] for row in created}
+    assert count.status_code == 200
+    assert count.json() == {"total": 5}

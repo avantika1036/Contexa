@@ -3,7 +3,8 @@ from uuid import uuid4
 
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, Index, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, Index, text
+from app.db_types import Vector
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -56,6 +57,15 @@ class TranscriptSegment(Base):
     """A finalized, timestamped transcript segment associated with a meeting."""
 
     __tablename__ = "transcript_segments"
+    __table_args__ = (
+        Index(
+            "ix_transcript_segments_embedding_hnsw", "embedding",
+            postgresql_using="hnsw", postgresql_ops={"embedding": "vector_cosine_ops"},
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_where=text("embedding IS NOT NULL"),
+            sqlite_where=text("embedding IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid4())
@@ -70,6 +80,9 @@ class TranscriptSegment(Base):
     audio_channel: Mapped[int | None] = mapped_column(Integer, nullable=True)
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     words: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(384), nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    embedded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
@@ -84,6 +97,13 @@ class MemoryItem(Base):
             "meeting_id", "item_type", "dedupe_key", name="uq_memory_items_meeting_type_key"
         ),
         Index("ix_memory_items_meeting_start", "meeting_id", "start_seconds"),
+        Index(
+            "ix_memory_items_embedding_hnsw", "embedding",
+            postgresql_using="hnsw", postgresql_ops={"embedding": "vector_cosine_ops"},
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_where=text("embedding IS NOT NULL"),
+            sqlite_where=text("embedding IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(
@@ -135,6 +155,9 @@ class MemoryItem(Base):
     source: Mapped[str] = mapped_column(String(30), nullable=False, default="transcript")
     model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(384), nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    embedded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
@@ -209,3 +232,34 @@ class MemoryExtractionJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MeetingChatMessage(Base):
+    """Persistent, meeting-scoped Ask Contexa conversation history."""
+
+    __tablename__ = "meeting_chat_messages"
+    __table_args__ = (
+        Index("ix_meeting_chat_messages_meeting_created", "meeting_id", "created_at", "id"),
+        CheckConstraint("role IN ('user', 'assistant')", name="ck_meeting_chat_messages_role"),
+        CheckConstraint("scope IN ('meeting', 'broader', 'research')", name="ck_meeting_chat_messages_scope"),
+        CheckConstraint("intent IN ('question', 'catch_up', 'lost')", name="ck_meeting_chat_messages_intent"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    meeting_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("meetings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, default="meeting")
+    intent: Mapped[str] = mapped_column(String(20), nullable=False, default="question")
+    broader_context: Mapped[str | None] = mapped_column(Text, nullable=True)
+    research_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    external_sources: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    retrieval_mode: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    context_segments_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
